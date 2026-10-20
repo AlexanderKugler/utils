@@ -16,10 +16,21 @@ const FIXTURES = path.join(__dirname, 'fixtures');
 const NODE_DIR = path.dirname(process.execPath);
 const ANSI = /\x1b\[/;
 
+// Every temporary folder the tests create, removed again at the end.
+const tempDirs = [];
+function tempDir(prefix) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+test.after(() => {
+  for (const dir of tempDirs) fs.rmSync(dir, { recursive: true, force: true });
+});
+
 // Creates a fake project. With `audit`, the stub answers with that fixture
 // for this project only, so several projects can return different results.
 function makeProject({ lockfile = true, audit, parent, name } = {}) {
-  const dir = parent ? path.join(parent, name) : fs.mkdtempSync(path.join(os.tmpdir(), 'depscan-test-'));
+  const dir = parent ? path.join(parent, name) : tempDir('depscan-test-');
   fs.mkdirSync(dir, { recursive: true });
   if (lockfile) fs.writeFileSync(path.join(dir, 'package-lock.json'), '{"lockfileVersion": 3}\n');
   if (audit) fs.copyFileSync(path.join(FIXTURES, audit), path.join(dir, 'stub-audit.json'));
@@ -27,7 +38,7 @@ function makeProject({ lockfile = true, audit, parent, name } = {}) {
 }
 
 function makeWorkspace() {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'depscan-workspace-'));
+  const root = tempDir('depscan-workspace-');
   makeProject({ parent: root, name: 'api', audit: 'vulnerable.json' });
   makeProject({ parent: root, name: 'web', audit: 'clean.json' });
   makeProject({ parent: root, name: 'notes', lockfile: false });
@@ -136,7 +147,7 @@ test('shows type and fix per row', () => {
 test('lists packages that are only affected through dependencies below the table', () => {
   const { stdout } = run([makeProject()], fixture('vulnerable.json'));
   assert.equal(tableRows(stdout).find((row) => row.name === 'express'), undefined);
-  assert.match(stdout, /^ {2}Also affected through their dependencies \(1\):\n {4}express via body-parser$/m);
+  assert.match(stdout, /^ {2}Also affected {2}express \(via body-parser\)$/m);
 
   const express = jsonFindings([makeProject()], fixture('vulnerable.json')).find((f) => f.name === 'express');
   assert.deepEqual(express.via, ['body-parser']);
@@ -147,16 +158,15 @@ test('summarizes how to fix the findings', () => {
   const { stdout } = run([makeProject()], fixture('vulnerable.json'));
   assert.match(
     stdout,
-    /^ {2}Fix \(according to npm\)\n {4}npm audit fix  3 packages\n {4}express@5\.1\.0  2 packages  major update\n {4}No fix yet: minimist\n {2}Tip: If npm audit fix changes nothing, run npm update first:/m,
+    /^ {2}Fix {12}npm audit fix {10}3 packages\n {17}express@5\.1\.0 \(major\) {2}2 packages\n {17}no fix yet {13}1 package {3}minimist\n\n {2}Scanned 842 packages\.\n {2}Tip: If npm audit fix changes nothing, run npm update first:/m,
   );
 });
 
-test('prints a summary that matches npm audit metadata', () => {
+test('shows the counts from npm audit in the banner and the scanned packages at the end', () => {
   const { stdout } = run([makeProject()], fixture('vulnerable.json'));
-  assert.match(
-    stdout,
-    /Scanned 842 packages\. Found 6 vulnerable packages: 1 critical, 2 high, 2 moderate, 1 low\./,
-  );
+  assert.match(stdout, /^┃ .* 1 critical, 2 high, 2 moderate, 1 low ┃$/m);
+  assert.match(stdout, /^ {2}Scanned 842 packages\.$/m);
+  assert.doesNotMatch(stdout, /Found \d+ vulnerable/, 'the banner has the counts already');
 });
 
 test('fits into 120 columns by moving links to their own line', () => {
@@ -214,7 +224,7 @@ test('exits with 2 when the directory does not exist', () => {
 });
 
 test('exits with 3 when npm cannot be started', () => {
-  const emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'depscan-nopath-'));
+  const emptyDir = tempDir('depscan-nopath-');
   const { code, stderr } = run([makeProject()], {}, { pathDirs: [emptyDir] });
   assert.equal(code, 3);
   assert.match(stderr, /Could not start npm/);
@@ -241,8 +251,9 @@ test('--min-severity hides lower findings and bases the exit code on what is sho
   const high = run(['--min-severity', 'high', makeProject()], fixture('vulnerable.json'));
   assert.equal(high.code, 1);
   assert.deepEqual(tableRows(high.stdout).map((row) => row.name), ['lodash', 'body-parser']);
-  assert.match(high.stdout, /^ {4}express via body-parser$/m);
-  assert.match(high.stdout, /Found 3 vulnerable packages: 1 critical, 2 high\. 3 more below high hidden\./);
+  assert.match(high.stdout, /^ {2}Also affected {2}express \(via body-parser\)$/m);
+  assert.match(high.stdout, / 1 critical, 2 high ┃$/m);
+  assert.match(high.stdout, /^ {2}Scanned 842 packages\. 3 more below high hidden\.$/m);
 
   const critical = run(['--min-severity=critical', makeProject()], fixture('vulnerable.json'));
   assert.equal(tableRows(critical.stdout).length, 1);
@@ -309,14 +320,40 @@ test('--out writes a Markdown report next to the terminal output', () => {
   const out = path.join(makeProject({ lockfile: false }), 'report.md');
   const { code, stdout, stderr } = run(['--out', out, makeProject()], fixture('vulnerable.json'));
   assert.equal(code, 1);
-  assert.match(stdout, /Found 6 vulnerable packages/);
+  assert.match(stdout, /^ {2}SEVERITY\s+PACKAGE/m);
   assert.match(stderr, /Report written to/);
 
   const md = fs.readFileSync(out, 'utf8');
   assert.match(md, /^# depscan report$/m);
-  assert.match(md, /^\| Severity \| Package \| Count \| Affected \| Type \| Fix \| Worst advisory \|$/m);
-  assert.match(md, /\| CRITICAL \| lodash \| 2 \| <=4\.17\.20 \| direct \| npm audit fix \| \[Prototype Pollution in lodash\]\(https:\/\/github\.com\/advisories\/GHSA-jf85-cpcp-j695\) \|/);
-  assert.match(md, /\| HIGH \| express \| - \| .* \| via body-parser \|/);
+  assert.match(md, /^\| Severity \| Package \| Count \| Installed \| Affected \| Type \| Fix \| Worst advisory \|$/m);
+  assert.match(md, /\| CRITICAL \| lodash \| 2 \| - \| <=4\.17\.20 \| direct \| npm audit fix \| \[Prototype Pollution in lodash\]\(https:\/\/github\.com\/advisories\/GHSA-jf85-cpcp-j695\) \|/);
+  assert.match(md, /\| HIGH \| express \| - \| - \| .* \| via body-parser \|/);
+});
+
+test('--out shows installed versions and sorts the overview by risk', () => {
+  const clean = makeProject({ audit: 'clean.json' });
+  const vulnerable = makeProject({ audit: 'vulnerable.json' });
+  fs.writeFileSync(
+    path.join(vulnerable, 'package-lock.json'),
+    JSON.stringify({ lockfileVersion: 3, packages: { 'node_modules/lodash': { version: '4.17.15' } } }),
+  );
+  const audit = JSON.parse(fs.readFileSync(path.join(vulnerable, 'stub-audit.json'), 'utf8'));
+  audit.vulnerabilities.lodash.nodes = ['node_modules/lodash'];
+  fs.writeFileSync(path.join(vulnerable, 'stub-audit.json'), JSON.stringify(audit));
+
+  const out = path.join(tempDir('depscan-out-'), 'report.md');
+  run(['--out', out, clean, vulnerable]);
+  const md = fs.readFileSync(out, 'utf8');
+  assert.match(md, /\| CRITICAL \| lodash \| 2 \| 4\.17\.15 \| <=4\.17\.20 \|/);
+  const overview = md.split('## Overview')[1];
+  assert.ok(overview.indexOf('vulnerable') < overview.indexOf('| ok |'), 'the vulnerable project comes first');
+});
+
+test('exits with 4 when the --out file cannot be written', () => {
+  const out = path.join(tempDir('depscan-out-'), 'missing-folder', 'report.md');
+  const { code, stderr } = run(['--out', out, makeProject()], fixture('vulnerable.json'));
+  assert.equal(code, 4);
+  assert.match(stderr, /Could not write/);
 });
 
 test('--out escapes pipes in version ranges', () => {
@@ -383,7 +420,9 @@ test('scans every project inside a folder', () => {
   assert.deepEqual(projects, ['api', 'kunde-a/frontend', 'group/nested', 'kunde-a/backend', 'web']);
   assert.match(stdout, /^┃ 1\/2 {2}api +1 critical, 2 high, 2 moderate, 1 low ┃$/m);
   assert.match(stdout, /^┃ 2\/2 {2}kunde-a\/frontend +1 critical, 2 high, 2 moderate, 1 low ┃$/m);
-  assert.match(stdout, /\n {2}Scanned 842 packages\..*\n\n\n┏/, 'projects are separated by two blank lines');
+  assert.match(stdout, /minimist\n\n\n┏/, 'projects are separated by two blank lines');
+  assert.doesNotMatch(stdout, /Scanned 842/, 'the overview has the package counts');
+  assert.doesNotMatch(stdout, /Tip:/, 'the next steps run npm update already');
   assert.match(stdout, /Skipped 2 folders without package-lock\.json\./);
   for (const line of stdout.split('\n')) assert.ok(line.length <= 120, `line too long (${line.length}): ${line}`);
 });
@@ -407,7 +446,7 @@ test('--depth limits how deep projects are searched', () => {
 });
 
 test('exits with 2 when a folder contains no projects', () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'depscan-empty-'));
+  const root = tempDir('depscan-empty-');
   fs.mkdirSync(path.join(root, 'docs'));
   const { code, stderr } = run([root]);
   assert.equal(code, 2);
@@ -443,7 +482,7 @@ test('shows the installed versions from the lockfile', () => {
   assert.deepEqual(findings.find((f) => f.name === 'undici').installed, ['5.20.0', '6.1.0']);
 });
 
-test('hides the FIX column when npm audit fix resolves everything', () => {
+test('shows the FIX column even when npm audit fix resolves everything', () => {
   const dir = makeProject();
   fs.writeFileSync(
     path.join(dir, 'stub-audit.json'),
@@ -456,8 +495,8 @@ test('hides the FIX column when npm audit fix resolves everything', () => {
     }),
   );
   const { stdout } = run([dir]);
-  assert.doesNotMatch(stdout, /\sFIX\s/);
-  assert.match(stdout, /^ {2}Fix: npm audit fix fixes all 2 packages, according to npm\.$/m);
+  assert.match(stdout, /\sFIX\s/);
+  assert.match(stdout, /^ {2}Fix {12}npm audit fix {2}2 packages$/m);
   assert.match(stdout, /^ {2}Tip: If npm audit fix changes nothing, run npm update first/m);
 });
 
@@ -471,13 +510,29 @@ test('keeps severity groups together and shows counts in the heading', () => {
 
 test('prints copy-paste next steps for several projects', () => {
   const root = makeWorkspace();
-  const { stdout } = run([root]);
+  const { stdout } = run([root], { COLUMNS: '250' });
   assert.match(stdout, /^ {2}Next steps$/m);
-  assert.match(stdout, /^ {4}cd \S+\/api && npm update && npm audit fix$/m);
-  // The long temp path of kunde-a/frontend does not fit, so it is split with a backslash.
-  assert.match(stdout, /^ {4}cd \S+\/kunde-a\/frontend && \\\n {6}npm update && npm audit fix$/m);
-  assert.match(stdout, /# per npm fixes 3 of 6, then update express@5\.1\.0 \(major\)/);
+  assert.match(
+    stdout,
+    /^ {4}api: fixes 3 of 6 according to npm, then update express@5\.1\.0 \(major\)\n {6}cd \S+\/api && npm update && npm audit fix$/m,
+  );
   assert.doesNotMatch(stdout, /cd \S+web &&/, 'clean projects need no step');
+  assert.doesNotMatch(stdout, /npm audit fix\s+#/, 'no comment after the command, which zsh would pass on to npm');
+
+  // In a narrow terminal, a command that does not fit is split with a backslash.
+  const narrow = run([root], { COLUMNS: '60' }).stdout;
+  assert.match(narrow, /^ {6}cd \S+\/kunde-a\/frontend && \\\n {8}npm update && npm audit fix$/m);
+});
+
+test('quotes paths in the next steps so they can be pasted into a shell', () => {
+  const parent = tempDir('depscan-quote-');
+  const dir = makeProject({ parent, name: "it's my $(app)", audit: 'vulnerable.json' });
+  makeProject({ parent, name: 'clean', audit: 'clean.json' });
+  const { stdout } = run([parent], { COLUMNS: '250' });
+  const command = stdout.match(/^ {6}(cd .*) && npm update && npm audit fix$/m)[1];
+  const shell = spawnSync('sh', ['-c', `${command} && pwd`], { encoding: 'utf8' });
+  assert.equal(shell.status, 0, shell.stderr);
+  assert.equal(shell.stdout.trim(), dir);
 });
 
 test('shows severity badges only with colors', () => {
@@ -509,9 +564,8 @@ test('wraps long package lists without leaving anything out', () => {
   for (let i = 0; i < 40; i++) assert.match(stdout, new RegExp(`package-with-a-long-name-${String(i).padStart(2, '0')}`));
   assert.doesNotMatch(stdout, /more$/m);
   for (const line of stdout.split('\n')) assert.ok(line.length <= 120, `line too long (${line.length}): ${line}`);
-  assert.match(stdout, /^ {2}Also affected through their dependencies \(40\):$/m);
-  assert.match(stdout, /^ {4}package-with-a-long-name-00, package-with-a-long-name-01,/m, 'one line per cause');
-  assert.match(stdout, /^ {6}package-with-a-long-name-\d\d,/m, 'continuation lines are indented');
+  assert.match(stdout, /^ {2}Also affected {2}package-with-a-long-name-00, package-with-a-long-name-01,/m, 'one line per cause');
+  assert.match(stdout, /^ {19}package-with-a-long-name-\d\d,/m, 'continuation lines are indented');
   assert.equal(stdout.match(/via root/g).length, 1);
 });
 
@@ -531,8 +585,8 @@ test('explains through which vulnerable packages others are affected', () => {
 
   const { stdout } = run([dir]);
   // Chains are followed to the package with its own advisory.
-  assert.match(stdout, /^ {4}chokidar, karma, micromatch via braces$/m);
-  assert.match(stdout, /^ {4}@angular\/cli via pacote$/m);
+  assert.match(stdout, /^ {2}Also affected {2}chokidar, karma, micromatch \(via braces\)$/m);
+  assert.match(stdout, /^ {17}@angular\/cli \(via pacote\)$/m);
 
   const findings = JSON.parse(run(['--json', dir]).stdout).projects[0].findings;
   assert.deepEqual(findings.find((f) => f.name === 'chokidar').causes, ['braces']);
@@ -559,9 +613,9 @@ test('bundles major updates of one family to the same version', () => {
   fs.writeFileSync(path.join(dir, 'stub-audit.json'), JSON.stringify({ vulnerabilities, metadata: { dependencies: { total: 20 } } }));
 
   const { stdout } = run([dir]);
-  assert.match(stdout, /^ {4}@angular\/\*@22\.2\.3 +4 packages  major update of cli, common, core$/m);
-  assert.match(stdout, /^ {4}@angular\/animations@20\.1\.8 +1 package {3}major update$/m);
-  assert.match(stdout, /^ {4}karma@4\.0\.0 +1 package {3}major update$/m);
+  assert.match(stdout, /^ {2}Fix {12}@angular\/\*@22\.2\.3 \(major\) +4 packages {2}cli, common, core$/m);
+  assert.match(stdout, /^ {17}@angular\/animations@20\.1\.8 \(major\) +1 package$/m);
+  assert.match(stdout, /^ {17}karma@4\.0\.0 \(major\) +1 package$/m);
 });
 
 test('centers the COUNT, TYPE and INSTALLED columns', () => {
@@ -573,4 +627,127 @@ test('centers the COUNT, TYPE and INSTALLED columns', () => {
   assert.equal(lodash.indexOf('direct'), header.indexOf('TYPE') - 3 + 2);
   // "2" centered under "COUNT" sits under its middle letter.
   assert.equal(lodash.indexOf(' 2 ') + 1, header.indexOf('COUNT') + 2);
+});
+
+test('--version matches package.json', () => {
+  const { version } = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
+  assert.equal(run(['--version']).stdout.trim(), version);
+});
+
+function overviewNames(stdout) {
+  return stdout
+    .split('┃ Overview')[1]
+    .split('\n')
+    .filter((line) => /(vulnerable|clean)$/.test(line))
+    .map((line) => line.trim().split(/\s{2,}/)[0]);
+}
+
+test('tells projects with the same name apart when scanning several folders', () => {
+  const parent = tempDir('depscan-names-');
+  makeProject({ parent: path.join(parent, 'kunde-a'), name: 'api', audit: 'vulnerable.json' });
+  makeProject({ parent: path.join(parent, 'kunde-b'), name: 'api', audit: 'clean.json' });
+  const { stdout } = run([path.join(parent, 'kunde-a'), path.join(parent, 'kunde-b')]);
+  assert.deepEqual(overviewNames(stdout), ['kunde-a/api', 'kunde-b/api']);
+
+  // Folders with the same name fall back to the full path.
+  const other = tempDir('depscan-names-');
+  makeProject({ parent: path.join(other, 'kunde-a'), name: 'api', audit: 'clean.json' });
+  const names = overviewNames(run([path.join(parent, 'kunde-a'), path.join(other, 'kunde-a')]).stdout);
+  assert.equal(names.length, 2);
+  assert.notEqual(names[0], names[1]);
+  assert.ok(names.every((name) => name.endsWith('kunde-a/api')));
+});
+
+test('keeps the short name of a project that is also given on its own', () => {
+  const root = makeWorkspace();
+  const { stdout } = run([root, path.join(root, 'api')]);
+  assert.ok(overviewNames(stdout).includes(`${path.basename(root)}/api`));
+  assert.equal(overviewNames(stdout).length, 5);
+});
+
+test('fits the overview and banners into the terminal with long project names', () => {
+  const long = 'a-project-with-a-really-long-name-'.repeat(4);
+  const parent = tempDir('depscan-long-');
+  makeProject({ parent, name: `${long}1`, audit: 'vulnerable.json' });
+  makeProject({ parent, name: `${long}2`, audit: 'clean.json' });
+  const { stdout } = run([path.join(parent, `${long}1`), path.join(parent, `${long}2`)]);
+  // The next steps show the full path, which a copy-paste command needs.
+  for (const line of stdout.split('Next steps')[0].split('\n')) {
+    assert.ok(line.length <= 120, `line too long (${line.length}): ${line}`);
+  }
+  assert.match(stdout, /^ {2}…\S*name-1 /m, 'long names keep their end');
+});
+
+test('copes with npm output that lacks fields', () => {
+  const root = tempDir('depscan-odd-');
+  makeProject({ parent: root, name: 'good', audit: 'clean.json' });
+  const odd = makeProject({ parent: root, name: 'odd' });
+  fs.writeFileSync(
+    path.join(odd, 'stub-audit.json'),
+    JSON.stringify({
+      vulnerabilities: {
+        broken: null,
+        x: { via: [{ title: 42, url: 'https://example.com/x', severity: 'high' }] },
+        y: { name: 'y', severity: 'urgent', via: [{}] },
+      },
+      metadata: {},
+    }),
+  );
+  const { code, stdout, stderr } = run([root]);
+  assert.equal(code, 1, stderr);
+  assert.doesNotMatch(stderr, /unexpected error/);
+  const findings = JSON.parse(run(['--json', odd]).stdout).projects[0].findings;
+  assert.deepEqual(findings.map((f) => [f.name, f.severity]), [['x', 'high'], ['y', 'info']]);
+  assert.match(stdout, /✓ clean$/m, 'the other project is still scanned');
+});
+
+test('stops npm audit after --timeout', () => {
+  const started = Date.now();
+  const { code, stderr } = run(['--timeout', '0.3', makeProject()], { ...fixture('clean.json'), DEPSCAN_STUB_DELAY: '10000' });
+  assert.equal(code, 3);
+  assert.match(stderr, /did not finish within 0\.3s/);
+  assert.ok(Date.now() - started < 5000, 'does not wait for npm');
+  assert.match(run(['--timeout', '0', makeProject()]).stderr, /Invalid timeout "0"/);
+});
+
+test('--json prints JSON even when the run stops early', () => {
+  const emptyDir = tempDir('depscan-nopath-');
+  const fatal = run(['--json', makeProject()], {}, { pathDirs: [emptyDir] });
+  assert.equal(fatal.code, 3);
+  assert.equal(JSON.parse(fatal.stdout).error.exitCode, 3);
+
+  const usage = run(['--json', '--depth', 'x']);
+  assert.equal(usage.code, 2);
+  assert.match(JSON.parse(usage.stdout).error.message, /Invalid depth/);
+});
+
+test('stops quietly when the output is piped into a command that exits early', () => {
+  const root = makeWorkspace();
+  const env = { ...process.env, PATH: [STUB_DIR, NODE_DIR, '/usr/bin', '/bin'].join(path.delimiter) };
+  const result = spawnSync('sh', ['-c', `"${process.execPath}" "${DEPSCAN}" "${root}" | head -1 >/dev/null`], { encoding: 'utf8', env });
+  assert.doesNotMatch(result.stderr, /EPIPE|unexpected error/);
+});
+
+test('gives every project the width of the widest table', () => {
+  const parent = tempDir('depscan-width-');
+  makeProject({ parent, name: 'wide', audit: 'vulnerable.json' });
+  const narrow = makeProject({ parent, name: 'narrow' });
+  fs.writeFileSync(
+    path.join(narrow, 'stub-audit.json'),
+    JSON.stringify({
+      vulnerabilities: {
+        a: { name: 'a', severity: 'high', isDirect: true, via: [{ title: 'Short', url: 'https://example.com/a', severity: 'high' }], range: '<1', fixAvailable: true },
+      },
+      metadata: { dependencies: { total: 1 } },
+    }),
+  );
+  const { stdout } = run([parent], { COLUMNS: '250', DEPSCAN_LINKS: 'icon' });
+  const lines = stdout.split('\n');
+  const banners = lines.filter((line) => line.startsWith('┏'));
+  assert.equal(banners.length, 3, 'two projects and the overview');
+  assert.equal(new Set(banners.map((line) => line.length)).size, 1, 'all banners are equally wide');
+  const linkColumns = lines.filter((line) => /\sADVISORY\s+LINK$/.test(line)).map((line) => line.length);
+  assert.equal(linkColumns.length, 2);
+  assert.equal(linkColumns[0], linkColumns[1], 'LINK sits at the same column in both tables');
+  assert.ok(banners[0].length < 250, 'no wider than the widest table');
 });

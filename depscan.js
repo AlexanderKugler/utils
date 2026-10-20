@@ -18,14 +18,22 @@ const os = require("node:os");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
 
-const VERSION = "1.0.0";
+// Kept in sync with package.json by a test, so depscan.js also works on its own.
+const VERSION = "1.1.0";
 
-const EXIT = { OK: 0, FINDINGS: 1, NO_LOCKFILE: 2, NPM_ERROR: 3 };
+const EXIT = {
+  OK: 0,
+  FINDINGS: 1,
+  NO_LOCKFILE: 2,
+  NPM_ERROR: 3,
+  WRITE_ERROR: 4,
+};
 
 const SEVERITIES = ["critical", "high", "moderate", "low", "info"];
 
 const DEFAULT_WIDTH = 120;
 const DEFAULT_DEPTH = 3;
+const DEFAULT_TIMEOUT = 120;
 const CONCURRENCY = 4;
 
 const USAGE = `Usage: depscan [options] [directory...]
@@ -41,6 +49,7 @@ Options:
   --json                  Print machine-readable JSON instead of tables
   --out <file.md>         Also write the report as a Markdown file
   --depth <n>             How many folder levels to search for projects (default: 3)
+  --timeout <seconds>     Stop npm audit for a project after this long (default: 120)
   -h, --help              Show this help
   -v, --version           Show the version
 
@@ -48,7 +57,8 @@ Exit codes:
   0  no known vulnerabilities (at or above --min-severity)
   1  vulnerabilities found
   2  no package-lock.json found, or invalid usage
-  3  npm could not be run or returned unreadable output
+  3  npm could not be run, timed out or returned unreadable output
+  4  the --out file could not be written
 With several projects, the highest exit code wins.`;
 
 class DepscanError extends Error {
@@ -88,6 +98,16 @@ function parseDepth(value) {
   return depth;
 }
 
+function parseTimeout(value) {
+  const seconds = Number(value);
+  if (!Number.isFinite(seconds) || seconds <= 0) {
+    throw usageError(
+      `Invalid timeout "${value}". Use a number of seconds greater than 0.`,
+    );
+  }
+  return seconds;
+}
+
 function parseArgs(argv) {
   const args = {
     dirs: [],
@@ -95,6 +115,7 @@ function parseArgs(argv) {
     json: false,
     out: null,
     depth: DEFAULT_DEPTH,
+    timeout: DEFAULT_TIMEOUT,
   };
 
   for (let i = 0; i < argv.length; i++) {
@@ -132,6 +153,9 @@ function parseArgs(argv) {
         break;
       case "--depth":
         args.depth = parseDepth(takeValue());
+        break;
+      case "--timeout":
+        args.timeout = parseTimeout(takeValue());
         break;
       default:
         if (arg.startsWith("-")) throw usageError(`Unknown option: ${arg}`);
@@ -230,35 +254,67 @@ function resolveTargets(dirs, depth) {
     }
     discovered = true;
     skipped += found.skipped;
+    // With several folders on the command line, names start with the folder,
+    // so kunde-a/api and kunde-b/api stay apart.
+    const base = dirs.length > 1 ? path.dirname(dir) : dir;
     targets.push(
       ...found.projects.map((project) => ({
         dir: project,
-        name: path.relative(dir, project),
+        name: path.relative(base, project),
       })),
     );
   }
 
-  const unique = [
-    ...new Map(targets.map((target) => [target.dir, target])).values(),
-  ];
-  return { targets: unique, skipped, multi: unique.length > 1 || discovered };
+  // The first mention of a directory wins, so a project that is also found
+  // in a folder given before it keeps its short name.
+  const seen = new Set();
+  const unique = [];
+  for (const target of targets) {
+    if (seen.has(target.dir)) continue;
+    seen.add(target.dir);
+    unique.push(target);
+  }
+
+  // Names must tell projects apart; where they do not, the path does.
+  const nameCounts = new Map();
+  for (const target of unique) {
+    const name = targetName(target);
+    nameCounts.set(name, (nameCounts.get(name) || 0) + 1);
+  }
+  const named = unique.map((target) =>
+    nameCounts.get(targetName(target)) > 1
+      ? { ...target, name: displayPath(target.dir) }
+      : target,
+  );
+  return { targets: named, skipped, multi: named.length > 1 || discovered };
 }
 
 // ---------------------------------------------------------------------------
 // 3. npm audit
 // ---------------------------------------------------------------------------
 
-function runAudit(dir) {
+function runAudit(dir, timeout) {
   return new Promise((resolve, reject) => {
     // npm is looked up on PATH on purpose: it must be the user's own npm
-    // (and the tests replace it with a stub this way).
+    // (and the tests replace it with a stub this way). On Windows npm is
+    // npm.cmd, which only a shell can start; the arguments are fixed, so the
+    // shell never sees user input.
     const args = ["audit", "--package-lock-only", "--json"];
-    const child = spawn("npm", args, { cwd: dir }); // NOSONAR
+    const shell = process.platform === "win32";
+    const child = spawn("npm", args, { cwd: dir, shell }); // NOSONAR
     let stdout = "";
     let stderr = "";
+    // npm audit waits for the registry without a limit of its own, which
+    // would hang depscan (and CI jobs) on a broken network or proxy.
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill();
+    }, timeout * 1000);
     child.stdout.setEncoding("utf8").on("data", (chunk) => (stdout += chunk));
     child.stderr.setEncoding("utf8").on("data", (chunk) => (stderr += chunk));
     child.on("error", (err) => {
+      clearTimeout(timer);
       if (err.code === "ENOENT") {
         const message =
           "Could not start npm. Make sure Node.js and npm are installed and on your PATH.";
@@ -270,6 +326,12 @@ function runAudit(dir) {
       }
     });
     child.on("close", (status) => {
+      clearTimeout(timer);
+      if (timedOut) {
+        const message = `npm audit did not finish within ${timeout}s and was stopped. Use --timeout to allow more time.`;
+        reject(new DepscanError(message, EXIT.NPM_ERROR));
+        return;
+      }
       try {
         resolve(parseAuditOutput(stdout, stderr, status));
       } catch (err) {
@@ -332,12 +394,34 @@ function severityRank(severity) {
   return rank === -1 ? SEVERITIES.length : rank;
 }
 
+// npm's output is not under depscan's control, so its fields are checked
+// once here: text that is missing or not a string becomes null, and an
+// unknown severity counts as the lowest one, instead of breaking the report.
+function text(value) {
+  return typeof value === "string" && value !== "" ? value : null;
+}
+
+function normalizeSeverity(value) {
+  return SEVERITIES.includes(value) ? value : "info";
+}
+
+function normalizeAdvisory(entry) {
+  return {
+    source: entry.source,
+    title: text(entry.title),
+    url: text(entry.url),
+    severity: normalizeSeverity(entry.severity),
+    range: text(entry.range),
+  };
+}
+
 // npm sometimes lists the same advisory several times for one package
 // (e.g. undici), once per affected version range. Keep one per URL.
 function dedupeAdvisories(via) {
   const byKey = new Map();
-  for (const entry of via) {
-    if (!entry || typeof entry !== "object") continue;
+  for (const raw of via) {
+    if (!raw || typeof raw !== "object") continue;
+    const entry = normalizeAdvisory(raw);
     const key = entry.url || String(entry.source || entry.title);
     const existing = byKey.get(key);
     if (
@@ -375,7 +459,9 @@ function describeFix(fix) {
 function installedVersions(lock, nodes) {
   const packages = lock?.packages;
   if (!packages) return [];
-  const versions = nodes.map((node) => packages[node]?.version).filter(Boolean);
+  const versions = nodes
+    .map((node) => text(packages[node]?.version))
+    .filter(Boolean);
   return [...new Set(versions)].sort((a, b) =>
     a.localeCompare(b, "en", { numeric: true }),
   );
@@ -408,15 +494,22 @@ function rootCauses(finding, byName) {
 
 // One finding per vulnerable package, sorted by severity and then by name.
 function buildReport(data, lock) {
-  const findings = Object.entries(data.vulnerabilities).map(([key, vuln]) => {
+  const entries = Object.entries(data.vulnerabilities).filter(
+    ([, vuln]) => vuln && typeof vuln === "object",
+  );
+  const findings = entries.map(([key, vuln]) => {
     const via = Array.isArray(vuln.via) ? vuln.via : [];
     const nodes = Array.isArray(vuln.nodes) ? vuln.nodes : [];
+    const advisories = dedupeAdvisories(via);
     return {
-      name: vuln.name || key,
-      severity: vuln.severity,
-      range: vuln.range || "-",
+      name: text(vuln.name) || key,
+      // Without a valid severity of its own, the worst advisory decides.
+      severity: SEVERITIES.includes(vuln.severity)
+        ? vuln.severity
+        : advisories[0]?.severity || "info",
+      range: text(vuln.range) || "-",
       direct: Boolean(vuln.isDirect),
-      advisories: dedupeAdvisories(via),
+      advisories,
       viaPackages: [
         ...new Set(via.filter((entry) => typeof entry === "string")),
       ],
@@ -526,19 +619,24 @@ function targetName(target) {
   return target.name || displayPath(target.dir);
 }
 
-async function scanTarget(target, minSeverity) {
+async function scanTarget(target, { minSeverity, timeout }) {
   const base = { dir: target.dir, name: targetName(target) };
   if (target.error) return { ...base, error: target.error };
   try {
     const report = buildReport(
-      await runAudit(target.dir),
+      await runAudit(target.dir, timeout),
       readLockfile(target.dir),
     );
     return { ...base, ...filterReport(report, minSeverity) };
   } catch (err) {
-    if (err instanceof DepscanError && !err.fatal)
+    if (err instanceof DepscanError) {
+      if (err.fatal) throw err;
       return { ...base, error: err };
-    throw err;
+    }
+    // Output that depscan cannot make sense of fails this project only,
+    // not the whole run.
+    const message = `Could not read the npm audit output: ${err.message}`;
+    return { ...base, error: new DepscanError(message, EXIT.NPM_ERROR) };
   }
 }
 
@@ -628,6 +726,17 @@ function displayPath(dir) {
   return relative.startsWith("..") ? homePath(dir) : relative;
 }
 
+// A directory for a copy-paste command. Quoted where the shell would split
+// or expand it, with a leading "~/" left outside the quotes so it still
+// expands: ~/'My Projects/app'.
+function shellPath(dir) {
+  const shown = homePath(dir);
+  if (/^[\w./~@%+=:,-]+$/.test(shown)) return shown;
+  const escapedQuote = String.raw`'\''`;
+  const quote = (value) => `'${value.replaceAll("'", escapedQuote)}'`;
+  return shown.startsWith("~/") ? `~/${quote(shown.slice(2))}` : quote(shown);
+}
+
 function formatNumber(value) {
   return value === null || value === undefined
     ? "-"
@@ -641,6 +750,13 @@ function plural(count, word) {
 function truncate(text, width) {
   return text.length > width
     ? `${text.slice(0, Math.max(0, width - 1))}…`
+    : text;
+}
+
+// Keeps the end, which is what tells "…/kunde-a/api" and "…/kunde-b/api" apart.
+function truncateStart(text, width) {
+  return text.length > width
+    ? `…${text.slice(text.length - Math.max(0, width - 1))}`
     : text;
 }
 
@@ -666,15 +782,6 @@ function styles(color) {
         ? `\x1b[${BADGES[severity]}m${label}${RESET}${padded.slice(label.length)}`
         : padded,
   };
-}
-
-// Prints "Label a, b, c" with every item, wrapped to the terminal width.
-// Continuation lines start at column `hang`.
-function wrapList(prefix, label, items, width, hang) {
-  const tokens = items.map((item, i) =>
-    i < items.length - 1 ? `${item},` : item,
-  );
-  return wrapTokens(`${prefix}${label}`, tokens, width, hang);
 }
 
 // Appends space-separated tokens to `first` and wraps before a token that
@@ -813,13 +920,12 @@ function fixCell(finding, s) {
   return cell("✗ no fix", s.red);
 }
 
-// Returns the table as text plus its visible width (for the banner).
-function renderFindingsTable(findings, { color, width, links }) {
+// Returns the table as text plus its visible width (for the banner). With
+// `tableWidth`, a narrower table is widened to it, so the tables of several
+// projects line up.
+function renderFindingsTable(findings, { color, width, links, tableWidth }) {
   const s = styles(color);
   const hasInstalled = findings.some((finding) => finding.installed.length > 0);
-  // When `npm audit fix` handles everything, the fix summary below says so
-  // once instead of repeating it on every row.
-  const showFix = findings.some((finding) => finding.fix.kind !== "auto");
   const columns = [
     {
       header: color ? " SEVERITY" : "SEVERITY",
@@ -854,7 +960,7 @@ function renderFindingsTable(findings, { color, width, links }) {
       priority: 1,
       cell: (f) => versionCell(f, s),
     },
-    showFix && {
+    {
       header: "FIX",
       min: 11,
       cell: (finding) => fixCell(finding, s),
@@ -871,7 +977,7 @@ function renderFindingsTable(findings, { color, width, links }) {
           ),
         ),
     },
-  ].filter(Boolean);
+  ];
 
   // The severity is printed once per group, which makes the groups stand out.
   let previous = null;
@@ -914,6 +1020,10 @@ function renderFindingsTable(findings, { color, width, links }) {
     inlineWidths ||
     fitColumns(fitted, available) ||
     fitted.map((column) => column.min);
+  // The advisory titles take the extra room, which keeps LINK at the edge.
+  const extra = (tableWidth || 0) - INDENT.length - lineWidth(widths);
+  const advisory = columns.findIndex((column) => column.header === "ADVISORY");
+  if (extra > 0) widths[advisory] += extra;
   const aligns = columns.map((column) => column.align);
   // The link icon sits centered under its header; full URLs stay left-aligned.
   if (inline && links === "icon") aligns.push("center");
@@ -944,12 +1054,34 @@ function renderFindingsTable(findings, { color, width, links }) {
 
 // --- Blocks below the findings table --------------------------------------
 
+// Both blocks share one layout: a label on the left and the content aligned
+// next to it, so they read like a small table.
+//
+//   Also affected  external-editor, inquirer (via tmp)
+//                  @nestjs/mau (via tmp, undici)
+//
+//   Fix            npm audit fix              1 package
+//                  @nestjs/mau@0.0.6 (major)  5 packages
+//                  no fix yet                 1 package   minimist
+const LABEL_WIDTH = "Also affected".length + GAP.length;
+const CONTENT_COLUMN = INDENT.length + LABEL_WIDTH;
+
+// The start of a block's lines: the label on the first, blanks after it.
+function labelPrefix(label, i, s) {
+  if (i > 0) return " ".repeat(CONTENT_COLUMN);
+  return INDENT + s.bold(label) + " ".repeat(LABEL_WIDTH - label.length);
+}
+
+// "a, b, c" as tokens for wrapTokens, each with its comma.
+function listTokens(items, style) {
+  return items.map((item, i) =>
+    style(i < items.length - 1 ? `${item},` : item),
+  );
+}
+
 // Packages that are only affected through a dependency, and why: packages
 // with the same root causes share one line, the largest group first.
-//
-//   chokidar, fast-glob, globby, karma  via braces
-//   @angular/cli  via pacote
-function renderVia(viaOnly, width, s) {
+function renderAffected(viaOnly, width, s) {
   const groups = new Map();
   for (const finding of viaOnly) {
     const key = finding.causes.join(", ");
@@ -959,100 +1091,81 @@ function renderVia(viaOnly, width, s) {
     (a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]),
   );
 
-  const heading = `Also affected through their dependencies (${viaOnly.length}):`;
-  const lines = [INDENT + s.dim(heading)];
-  for (const [key, names] of sorted) {
-    const packages = names
-      .sort((a, b) => a.localeCompare(b))
-      .map((name, i) => (i < names.length - 1 ? `${name},` : name));
-    const causes = key ? key.split(", ") : ["unknown"];
-    const reasons = causes.map((cause, i) =>
-      s.bold(i < causes.length - 1 ? `${cause},` : cause),
+  return sorted.flatMap(([key, names], i) => {
+    const packages = listTokens(
+      names.sort((a, b) => a.localeCompare(b)),
+      (name) => name,
     );
-    const tokens = [...packages.slice(1), s.dim("via"), ...reasons];
-    lines.push(
-      ...wrapTokens(
-        SUBINDENT + packages[0],
-        tokens,
-        width,
-        SUBINDENT.length + 2,
+    const causes = key ? key.split(", ") : ["unknown"];
+    const via = listTokens(causes, (cause) => cause).map((cause, j) =>
+      s.dim(
+        `${j === 0 ? "(via " : ""}${cause}${j === causes.length - 1 ? ")" : ""}`,
       ),
     );
-  }
-  return lines;
+    // Wrapped lines of one group are indented a little further, so they do
+    // not look like the next group.
+    return wrapTokens(
+      labelPrefix("Also affected", i, s) + packages[0],
+      [...packages.slice(1), ...via],
+      width,
+      CONTENT_COLUMN + 2,
+    );
+  });
 }
 
-// The fix block: one aligned row per action, the one that fixes the most
-// packages first, then what has no fix yet.
+// One aligned row per action, the one that fixes the most packages first,
+// then what has no fix yet. Bundled major updates list their members.
 //
 // The counts come from npm's `fixAvailable`, which is a prediction:
 // `npm audit fix` updates packages one at a time and silently gives up when
 // packages must move together (e.g. Angular, whose packages require each
-// other in exactly the same version). `npm update` handles that case, so the
-// block says where the numbers come from and suggests it.
+// other in exactly the same version). `npm update` handles that case, which
+// renderUpdateTip and the next steps point out.
 function renderFixes(findings, width, s) {
   const { auto, majors, none } = summarizeFixes(findings);
-  const tip = auto ? renderUpdateTip(width, s) : [];
-  if (auto === findings.length) {
-    const what = auto === 1 ? "it" : `all ${auto} packages`;
-    return [
-      `${INDENT}Fix: ${s.green("npm audit fix")} fixes ${what}, according to npm.`,
-      ...tip,
-    ];
+  const rows = [];
+  if (auto) {
+    rows.push({
+      action: cell("npm audit fix", s.green),
+      count: auto,
+      names: [],
+    });
+  }
+  for (const bundle of bundleUpdates(majors)) {
+    const action = cell(`${bundle.label} (major)`, s.yellow);
+    rows.push({ action, count: bundle.count, names: bundle.members });
+  }
+  if (none.length) {
+    rows.push({
+      action: cell("no fix yet", s.red),
+      count: none.length,
+      names: none,
+    });
   }
 
   // "1 package " keeps a trailing space so the numbers line up when right-aligned.
   const packages = (count) =>
     `${count} ${count === 1 ? "package " : "packages"}`;
-  const rows = [];
-  if (auto) rows.push({ action: cell("npm audit fix", s.green), count: auto });
-  for (const bundle of bundleUpdates(majors)) {
-    rows.push({
-      action: cell(bundle.label, s.yellow),
-      count: bundle.count,
-      bundle,
-    });
-  }
   const actionWidth = Math.max(...rows.map((row) => row.action.text.length));
   const countWidth = Math.max(...rows.map((row) => packages(row.count).length));
+  const namesColumn =
+    CONTENT_COLUMN + actionWidth + countWidth + 2 * GAP.length;
 
-  const lines = [`${INDENT}${s.bold("Fix")} ${s.dim("(according to npm)")}`];
-  for (const { action, count, bundle } of rows) {
-    const head = `${SUBINDENT}${action.style(action.text.padEnd(actionWidth))}${GAP}${packages(count).padStart(countWidth)}`;
-    if (!bundle) {
-      lines.push(head.trimEnd());
-    } else if (bundle.members.length === 0) {
-      lines.push(`${head}${GAP}${s.dim("major update")}`);
-    } else {
-      // Members wrap under the first member, aligned with each other.
-      const label = s.dim("major update of");
-      const hang =
-        SUBINDENT.length +
-        actionWidth +
-        countWidth +
-        2 * GAP.length +
-        "major update of ".length;
-      lines.push(
-        ...wrapList(`${head}${GAP}`, label, bundle.members, width, hang),
-      );
-    }
-  }
-  if (none.length)
-    lines.push(
-      ...wrapList(
-        SUBINDENT,
-        s.red("No fix yet:"),
-        none,
-        width,
-        SUBINDENT.length + 2,
-      ),
-    );
-  return [...lines, ...tip];
+  return rows.flatMap(({ action, count, names }, i) => {
+    const head =
+      labelPrefix("Fix", i, s) +
+      action.style(action.text.padEnd(actionWidth)) +
+      GAP +
+      packages(count).padStart(countWidth);
+    if (names.length === 0) return [head.trimEnd()];
+    // wrapTokens adds one space, the trailing one here makes it a GAP.
+    return wrapTokens(`${head} `, listTokens(names, s.dim), width, namesColumn);
+  });
 }
 
 function renderUpdateTip(width, s) {
   const words =
-    "If npm audit fix changes nothing, run npm update first: packages like Angular can only be updated together.".split(
+    "If npm audit fix changes nothing, run npm update first: some packages can only be updated together.".split(
       " ",
     );
   return wrapTokens(
@@ -1118,9 +1231,22 @@ function renderBanner(
 
   const leftPlain = [counter, title, subtitle].filter(Boolean).join("  ");
   const rightPlain = counts ? renderCounts(counts, minSeverity, false) : "";
-  // Drop the path rather than break the frame in a narrow terminal.
-  if (subtitle && leftPlain.length + 2 + rightPlain.length > inner) {
-    return renderBanner({ title, counter, counts }, options, contentWidth);
+  // Drop the path rather than break the frame in a narrow terminal, and
+  // then shorten the title.
+  if (leftPlain.length + 2 + rightPlain.length > inner) {
+    if (subtitle) {
+      return renderBanner({ title, counter, counts }, options, contentWidth);
+    }
+    const room =
+      inner - 2 - rightPlain.length - (counter ? counter.length + 2 : 0);
+    if (title.length > room && room > 0) {
+      const short = truncateStart(title, room);
+      return renderBanner(
+        { title: short, counter, counts },
+        options,
+        contentWidth,
+      );
+    }
   }
   const left = [
     counter && s.dim(counter),
@@ -1160,22 +1286,20 @@ function renderProject(result, { title, subtitle, counter }, options) {
     renderBanner(
       { title, subtitle, counter, counts: result.counts },
       options,
-      table ? table.width : 0,
+      Math.max(table ? table.width : 0, options.tableWidth || 0),
     ),
     "",
   ];
   if (table) lines.push(table.text, "");
   if (viaOnly.length > 0)
-    lines.push(...renderVia(viaOnly, options.width, s), "");
-  const found = renderFound(result, { ...options, color: false });
-  lines.push(
-    ...renderFixes(result.findings, options.width, s),
-    "",
-    INDENT + s.dim(`${renderScanned(result.scanned)} ${found}`),
-  );
+    lines.push(...renderAffected(viaOnly, options.width, s), "");
+  lines.push(...renderFixes(result.findings, options.width, s));
   return lines.join("\n");
 }
 
+// The counts per severity are in the banner already; what is left for the
+// end is how much was scanned, what the filter hid and, when npm audit fix
+// is part of the fix, the tip about npm update.
 function renderSingle(result, options) {
   const s = styles(options.color);
   if (result.findings.length === 0) {
@@ -1183,11 +1307,21 @@ function renderSingle(result, options) {
   }
   const title = path.basename(result.dir);
   const location = homePath(result.dir);
-  return renderProject(
-    result,
-    { title, subtitle: location === title ? null : location },
-    options,
-  );
+  const hidden = result.hidden
+    ? ` ${result.hidden} more below ${options.minSeverity} hidden.`
+    : "";
+  const lines = [
+    renderProject(
+      result,
+      { title, subtitle: location === title ? null : location },
+      options,
+    ),
+    "",
+    INDENT + s.dim(`${renderScanned(result.scanned)}${hidden}`),
+  ];
+  if (summarizeFixes(result.findings).auto)
+    lines.push(...renderUpdateTip(options.width, s));
+  return lines.join("\n");
 }
 
 // --- Overview (several projects) -------------------------------------------
@@ -1236,9 +1370,21 @@ function renderOverviewTable(results, options) {
     cell(""),
   ];
 
-  const widths = headers.map((_, i) =>
+  const natural = headers.map((_, i) =>
     Math.max(...[headers, ...rows, total].map((row) => row[i].text.length)),
   );
+  // Only the PROJECT column shrinks to fit the terminal; long names lose
+  // their start, so the part that tells projects apart stays visible.
+  const columns = natural.map((width, i) => ({
+    width,
+    min: i === 0 ? Math.min(width, Math.max(12, total[0].text.length)) : width,
+  }));
+  const widths =
+    fitColumns(columns, options.width - INDENT.length) ||
+    columns.map((column) => column.min);
+  for (const row of rows) {
+    row[0] = cell(truncateStart(row[0].text, widths[0]), row[0].style);
+  }
   const aligns = headers.map((_, i) =>
     i === 0 || i === headers.length - 1 ? "left" : "right",
   );
@@ -1255,45 +1401,50 @@ function renderOverviewTable(results, options) {
 // Copy-paste commands per vulnerable project, most critical project first.
 // `npm update` first, because `npm audit fix` cannot move packages that must
 // be updated together (see renderFixes).
+//
+//   api: fixes 3 of 6 according to npm, then update express@5.1.0 (major)
+//     cd ~/projects/api && npm update && npm audit fix
+//
+// The note goes above the command, not behind it as a "# comment": zsh,
+// the macOS default, passes such a comment on to npm as arguments unless
+// interactive comments are turned on.
 const FIX_COMMAND = "npm update && npm audit fix";
 
 function renderNextSteps(vulnerable, width, s) {
-  const steps = [...vulnerable].sort(compareRisk).flatMap((result) => {
+  const commandIndent = `${SUBINDENT}  `;
+  const lines = [...vulnerable].sort(compareRisk).flatMap((result) => {
     const { auto, majors } = summarizeFixes(result.findings);
     if (!auto && !majors.length) return [];
     const notes = [];
-    if (auto) notes.push(`per npm fixes ${auto} of ${result.findings.length}`);
+    if (auto)
+      notes.push(`fixes ${auto} of ${result.findings.length} according to npm`);
     if (majors.length) {
       const updates = bundleUpdates(majors).map((bundle) => bundle.label);
       notes.push(`then update ${updates.join(", ")} (major)`);
     }
-    const command = `cd ${homePath(result.dir)} && ${FIX_COMMAND}`;
-    return [{ command, note: `# ${notes.join(", ")}` }];
-  });
-  if (steps.length === 0) return [];
+    const note = wrapTokens(
+      SUBINDENT + s.bold(`${result.name}:`),
+      notes
+        .join(", ")
+        .split(" ")
+        .map((word) => s.dim(word)),
+      width,
+      commandIndent.length,
+    );
 
-  // One line per project when everything fits; otherwise the comment goes on
-  // its own line, and a command that is still too long is split with "\".
-  const commandWidth = Math.max(...steps.map((step) => step.command.length));
-  const fits = steps.every(
-    (step) =>
-      SUBINDENT.length + lineWidth([commandWidth, step.note.length]) <= width,
-  );
-  const lines = steps.flatMap(({ command, note }) => {
-    if (fits) {
-      const row = [cell(command, s.green), cell(note, s.dim)];
-      return [SUBINDENT + formatLine(row, [commandWidth])];
-    }
+    // A command that is too long is split with "\" before `npm update`.
+    const command = `cd ${shellPath(result.dir)} && ${FIX_COMMAND}`;
     const commandLines =
-      SUBINDENT.length + command.length <= width
-        ? [SUBINDENT + s.green(command)]
+      commandIndent.length + command.length <= width
+        ? [commandIndent + s.green(command)]
         : [
-            SUBINDENT +
+            commandIndent +
               s.green(`${command.slice(0, -FIX_COMMAND.length - 1)} \\`),
-            `${SUBINDENT}  ${s.green(FIX_COMMAND)}`,
+            `${commandIndent}  ${s.green(FIX_COMMAND)}`,
           ];
-    return [...commandLines, `${SUBINDENT}  ${s.dim(note)}`];
+    return [...note, ...commandLines];
   });
+  if (lines.length === 0) return [];
   return ["", `${INDENT}${s.bold("Next steps")}`, ...lines];
 }
 
@@ -1303,11 +1454,21 @@ function renderMulti(results, skipped, options) {
   const vulnerable = results.filter(
     (result) => !result.error && result.findings.length > 0,
   );
+  // All projects get the width of the widest findings table (at most the
+  // terminal's), so banners and tables line up while scrolling.
+  const tableWidth = Math.max(
+    0,
+    ...vulnerable.map((result) => {
+      const findings = result.findings.filter((f) => f.advisories.length > 0);
+      return findings.length ? renderFindingsTable(findings, options).width : 0;
+    }),
+  );
+  const shared = { ...options, tableWidth };
   const sections = vulnerable.map((result, i) =>
     renderProject(
       result,
       { title: result.name, counter: `${i + 1}/${vulnerable.length}` },
-      options,
+      shared,
     ),
   );
 
@@ -1341,7 +1502,11 @@ function renderMulti(results, skipped, options) {
   const table = renderOverviewTable(results, options);
   sections.push(
     [
-      renderBanner({ title: "Overview" }, options, table.width),
+      renderBanner(
+        { title: "Overview" },
+        options,
+        Math.max(table.width, tableWidth),
+      ),
       "",
       table.text,
       "",
@@ -1439,6 +1604,7 @@ const MD_FINDING_HEADERS = [
   "Severity",
   "Package",
   "Count",
+  "Installed",
   "Affected",
   "Type",
   "Fix",
@@ -1457,6 +1623,7 @@ function mdFindingRow(finding) {
     finding.severity.toUpperCase(),
     finding.name,
     worst ? String(finding.advisories.length) : "-",
+    finding.installed.join(", ") || "-",
     finding.range,
     finding.direct ? "direct" : "transitive",
     describeFix(finding.fix),
@@ -1472,7 +1639,8 @@ function mdOverview(results, minSeverity) {
     ...severities.map((severity) => severity.toUpperCase()),
     "STATUS",
   ];
-  const rows = results.map((result) => {
+  // The same order as the overview in the terminal: the most critical first.
+  const rows = [...results].sort(compareRisk).map((result) => {
     if (result.error)
       return [
         result.name,
@@ -1558,8 +1726,10 @@ function renderMarkdown(results, skipped, minSeverity) {
 // ---------------------------------------------------------------------------
 
 function outputOptions(stream, env) {
-  const forced = env.FORCE_COLOR !== undefined && env.FORCE_COLOR !== "0";
-  const color = forced || (Boolean(stream.isTTY) && env.NO_COLOR === undefined);
+  const forced =
+    env.FORCE_COLOR !== undefined && !["0", "false"].includes(env.FORCE_COLOR);
+  // Per no-color.org, an empty NO_COLOR does not count.
+  const color = forced || (Boolean(stream.isTTY) && !env.NO_COLOR);
   const width =
     stream.isTTY && stream.columns
       ? stream.columns
@@ -1699,10 +1869,23 @@ function writeMarkdown(results, skipped, args) {
   }
 }
 
+// An error that stops the whole run. Scripts that parse --json get JSON even
+// then.
+function writeFatal(err, json) {
+  process.stderr.write(`depscan: ${err.message}\n`);
+  if (json) {
+    const error = { message: err.message, exitCode: err.exitCode };
+    process.stdout.write(
+      `${JSON.stringify({ version: VERSION, error }, null, 2)}\n`,
+    );
+  }
+}
+
 async function main(argv) {
   let progress = { clear() {} };
+  let args = null;
   try {
-    const args = parseArgs(argv);
+    args = parseArgs(argv);
     if (args.help) {
       process.stdout.write(`${USAGE}\n`);
       return EXIT.OK;
@@ -1716,7 +1899,7 @@ async function main(argv) {
     progress = createProgress(targets, process.stderr);
     const results = await mapLimit(targets, CONCURRENCY, async (target) => {
       progress.start(targetName(target));
-      const result = await scanTarget(target, args.minSeverity);
+      const result = await scanTarget(target, args);
       progress.tick(result);
       return result;
     });
@@ -1730,12 +1913,12 @@ async function main(argv) {
 
     const code = Math.max(...results.map(exitCodeFor));
     if (args.out && !writeMarkdown(results, skipped, args))
-      return Math.max(code, EXIT.NO_LOCKFILE);
+      return Math.max(code, EXIT.WRITE_ERROR);
     return code;
   } catch (err) {
     progress.clear();
     if (err instanceof DepscanError) {
-      process.stderr.write(`depscan: ${err.message}\n`);
+      writeFatal(err, args ? args.json : argv.includes("--json"));
       return err.exitCode;
     }
     throw err;
@@ -1743,6 +1926,12 @@ async function main(argv) {
 }
 
 if (require.main === module) {
+  // `depscan | head` closes the pipe before the report is written; that is
+  // the reader's choice, not an error.
+  process.stdout.on("error", (err) => {
+    if (err.code !== "EPIPE") throw err;
+    process.exit(process.exitCode ?? EXIT.OK);
+  });
   main(process.argv.slice(2)).then(
     (code) => {
       process.exitCode = code;
@@ -1756,10 +1945,22 @@ if (require.main === module) {
 
 module.exports = {
   parseArgs,
+  resolveTargets,
+  parseAuditOutput,
   buildReport,
   dedupeAdvisories,
   classifyFix,
+  rootCauses,
   filterReport,
   summarizeFixes,
+  bundleUpdates,
+  shellPath,
+  truncate,
+  truncateStart,
+  wrapTokens,
+  fitColumns,
+  formatLine,
+  cell,
+  VERSION,
   EXIT,
 };

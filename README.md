@@ -32,7 +32,7 @@ depscan --json > audit.json     # JSON output
 depscan --out report.md         # also write a Markdown report
 ```
 
-If a directory has no `package-lock.json`, depscan looks for projects in its subfolders (3 levels by default). `node_modules` and hidden folders are skipped.
+If a directory has no `package-lock.json`, depscan looks for projects in its subfolders (3 levels by default). `node_modules` and hidden folders are skipped. With several folders, project names start with the folder (`kunde-a/api`, `kunde-b/api`).
 
 Example output:
 
@@ -42,13 +42,14 @@ Example output:
   HIGH      body-parser    1    transitive   1.19.0    ▲ express@5.1.0  body-parser vulnerable to denial of service
   LOW       minimist       1    transitive    0.0.8    ✗ no fix         Prototype Pollution in minimist
 
-  Fix (according to npm)
-    npm audit fix  3 packages
-    express@5.1.0  2 packages  major update
-    No fix yet: minimist
+  Fix            npm audit fix          1 package
+                 express@5.1.0 (major)  1 package
+                 no fix yet             1 package   minimist
+
+  Scanned 842 packages.
 ```
 
-If `npm audit fix` doesn't change anything, run `npm update` first. Some packages (Angular, for example) can only be updated together.
+The fixes are npm's prediction. If `npm audit fix` doesn't change anything, run `npm update` first: some packages (Angular, for example) can only be updated together.
 
 ## Options
 
@@ -58,6 +59,7 @@ If `npm audit fix` doesn't change anything, run `npm update` first. Some package
 | `--json`                 | Print JSON instead of tables                                                  |
 | `--out <file.md>`        | Also write the report to a Markdown file                                      |
 | `--depth <n>`            | How deep to search for projects in subfolders (default: 3)                    |
+| `--timeout <seconds>`    | Stop `npm audit` for a project after this long (default: 120)                 |
 | `-h`, `--help`           | Show help                                                                     |
 | `-v`, `--version`        | Show version                                                                  |
 
@@ -70,10 +72,13 @@ Environment variables: `NO_COLOR=1` disables colors, `FORCE_COLOR=1` forces them
 | 0    | No vulnerabilities found                          |
 | 1    | Vulnerabilities found                             |
 | 2    | No `package-lock.json` found or invalid arguments |
-| 3    | `npm audit` failed (e.g. no network)              |
+| 3    | `npm audit` failed or timed out (e.g. no network) |
+| 4    | The `--out` file could not be written             |
 
 With several projects, the highest code is returned. Example for CI:
 
 ```sh
 depscan --min-severity high || exit 1
 ```
+
+With `--json`, errors that stop the whole run are printed as JSON too: `{ "version": ..., "error": { "message": ..., "exitCode": ... } }`.
