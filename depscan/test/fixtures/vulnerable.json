@@ -1,0 +1,82 @@
+{
+  "auditReportVersion": 2,
+  "vulnerabilities": {
+    "undici": {
+      "name": "undici",
+      "severity": "moderate",
+      "isDirect": false,
+      "via": [
+        { "source": 1096303, "name": "undici", "dependency": "undici", "title": "Undici's fetch with integrity option is too lax when algorithm is specified but hash value is in incorrect", "url": "https://github.com/advisories/GHSA-9qxr-qj54-h672", "severity": "low", "range": "<6.11.1" },
+        { "source": 1098001, "name": "undici", "dependency": "undici", "title": "Use of Insufficiently Random Values in undici", "url": "https://github.com/advisories/GHSA-c76h-2ccp-4975", "severity": "moderate", "range": ">=4.5.0 <5.28.5" },
+        { "source": 1098002, "name": "undici", "dependency": "undici", "title": "Use of Insufficiently Random Values in undici", "url": "https://github.com/advisories/GHSA-c76h-2ccp-4975", "severity": "moderate", "range": ">=6.0.0 <6.21.1" }
+      ],
+      "effects": [],
+      "range": "<=6.21.0",
+      "nodes": ["node_modules/undici"],
+      "fixAvailable": true
+    },
+    "minimist": {
+      "name": "minimist",
+      "severity": "low",
+      "isDirect": false,
+      "via": [
+        { "source": 1096000, "name": "minimist", "dependency": "minimist", "title": "Prototype Pollution in minimist", "url": "https://github.com/advisories/GHSA-xvch-5gv4-984h", "severity": "low", "range": "<0.2.4" }
+      ],
+      "effects": [],
+      "range": "<0.2.4",
+      "nodes": ["node_modules/minimist"],
+      "fixAvailable": false
+    },
+    "express": {
+      "name": "express",
+      "severity": "high",
+      "isDirect": true,
+      "via": ["body-parser", "body-parser"],
+      "effects": [],
+      "range": "<=4.21.0",
+      "nodes": ["node_modules/express"],
+      "fixAvailable": { "name": "express", "version": "5.1.0", "isSemVerMajor": true }
+    },
+    "lodash": {
+      "name": "lodash",
+      "severity": "critical",
+      "isDirect": true,
+      "via": [
+        { "source": 1094499, "name": "lodash", "dependency": "lodash", "title": "Command Injection in lodash", "url": "https://github.com/advisories/GHSA-35jh-r3h4-6jhm", "severity": "high", "range": "<4.17.21" },
+        { "source": 1094500, "name": "lodash", "dependency": "lodash", "title": "Prototype Pollution in lodash", "url": "https://github.com/advisories/GHSA-jf85-cpcp-j695", "severity": "critical", "range": "<4.17.12" }
+      ],
+      "effects": [],
+      "range": "<=4.17.20",
+      "nodes": ["node_modules/lodash"],
+      "fixAvailable": { "name": "lodash", "version": "4.17.21", "isSemVerMajor": false }
+    },
+    "body-parser": {
+      "name": "body-parser",
+      "severity": "high",
+      "isDirect": false,
+      "via": [
+        { "source": 1099520, "name": "body-parser", "dependency": "body-parser", "title": "body-parser vulnerable to denial of service when url encoding is enabled", "url": "https://github.com/advisories/GHSA-qwcr-r2fm-qrc7", "severity": "high", "range": "<1.20.3" }
+      ],
+      "effects": ["express"],
+      "range": "<1.20.3",
+      "nodes": ["node_modules/body-parser"],
+      "fixAvailable": { "name": "express", "version": "5.1.0", "isSemVerMajor": true }
+    },
+    "semver": {
+      "name": "semver",
+      "severity": "moderate",
+      "isDirect": false,
+      "via": [
+        { "source": 1101088, "name": "semver", "dependency": "semver", "title": "semver vulnerable to Regular Expression Denial of Service", "url": "https://github.com/advisories/GHSA-c2qf-rxjj-qqgw", "severity": "moderate", "range": ">=7.0.0 <7.5.2" }
+      ],
+      "effects": [],
+      "range": "7.0.0 - 7.5.1",
+      "nodes": ["node_modules/semver"],
+      "fixAvailable": true
+    }
+  },
+  "metadata": {
+    "vulnerabilities": { "info": 0, "low": 1, "moderate": 2, "high": 2, "critical": 1, "total": 6 },
+    "dependencies": { "prod": 610, "dev": 230, "optional": 2, "peer": 0, "peerOptional": 0, "total": 842 }
+  }
+}

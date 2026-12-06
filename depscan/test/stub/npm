@@ -1,0 +1,26 @@
+#!/usr/bin/env node
+'use strict';
+
+// Stand-in for npm used by the tests, so they run without network access.
+// It prints `stub-audit.json` from the project directory if present, else the
+// fixture file named in DEPSCAN_STUB_FIXTURE (or the literal
+// DEPSCAN_STUB_OUTPUT), and exits with DEPSCAN_STUB_EXIT. DEPSCAN_STUB_DELAY
+// (in ms) makes it answer late, like a slow registry.
+
+const fs = require('node:fs');
+
+const args = process.argv.slice(2).join(' ');
+if (args !== 'audit --package-lock-only --json') {
+  process.stderr.write(`npm stub: unexpected arguments: ${args}\n`);
+  process.exitCode = 99;
+} else if (!fs.existsSync('package-lock.json')) {
+  process.stderr.write('npm stub: not started in the project directory\n');
+  process.exitCode = 98;
+} else {
+  setTimeout(() => {
+    const fixture = fs.existsSync('stub-audit.json') ? 'stub-audit.json' : process.env.DEPSCAN_STUB_FIXTURE;
+    process.stdout.write(fixture ? fs.readFileSync(fixture, 'utf8') : process.env.DEPSCAN_STUB_OUTPUT || '');
+    if (process.env.DEPSCAN_STUB_STDERR) process.stderr.write(`${process.env.DEPSCAN_STUB_STDERR}\n`);
+    process.exitCode = Number(process.env.DEPSCAN_STUB_EXIT || 0);
+  }, Number(process.env.DEPSCAN_STUB_DELAY || 0));
+}
