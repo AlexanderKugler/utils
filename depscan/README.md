@@ -36,22 +36,16 @@ If a directory has no `package-lock.json`, depscan looks for projects in its sub
 Example output:
 
 ```
-┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
-┃ DEPSCAN  api  ~/projects/shop/api                       1 critical, 1 high, 1 low ┃
-┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
-
-  SEVERITY  PACKAGE      COUNT     TYPE     AFFECTED   FIX              ADVISORY
-  CRITICAL  lodash         2      direct    <=4.17.20  ✔ audit fix      Prototype Pollution in lodash
-  HIGH      body-parser    1    transitive  <1.20.3    ! express@5.1.0  body-parser vulnerable to denial of service
-  LOW       minimist       1    transitive  <0.2.4     ✘ no fix         Prototype Pollution in minimist
+  SEVERITY  PACKAGE      COUNT     TYPE     INSTALLED  FIX              ADVISORY
+  CRITICAL  lodash         2      direct     4.17.15   ✓ audit fix      Prototype Pollution in lodash
+  HIGH      body-parser    1    transitive   1.19.0    ▲ express@5.1.0  body-parser vulnerable to denial of service
+  LOW       minimist       1    transitive    0.0.8    ✗ no fix         Prototype Pollution in minimist
 
   Fix            npm audit fix          1 package
                  express@5.1.0 (major)  1 package
                  no fix yet             1 package   minimist
 
   Scanned 842 packages.
-
-  ✘ 3 VULNERABLE PACKAGES
 ```
 
 The fixes are npm's prediction. If `npm audit fix` doesn't change anything, run `npm update` first: some packages (Angular, for example) can only be updated together.

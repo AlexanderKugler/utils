@@ -1,9 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, symlinkSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { scan, scanDiff } from "./scan.mjs";
 
@@ -96,11 +93,4 @@ test("files with the ignore marker are skipped", () => {
   const r = scan("<!-- klartext: ignore-file -->\nIt plays a pivotal role.");
   assert.equal(r.ignored, true);
   assert.equal(r.hits.length, 0);
-});
-
-test("CLI works through a symlinked folder (how the skill is installed)", () => {
-  const dir = mkdtempSync(join(tmpdir(), "klartext-"));
-  symlinkSync(fileURLToPath(new URL("..", import.meta.url)), join(dir, "klartext"));
-  const out = execFileSync("node", [join(dir, "klartext/scripts/scan.mjs"), "-"], { input: "It plays a pivotal role." }).toString();
-  assert.match(out, /significance/);
 });

@@ -135,9 +135,9 @@ test('shows type and fix per row', () => {
   const byName = (name) => rows.find((row) => row.name === name);
   assert.equal(byName('lodash').type, 'direct');
   assert.equal(byName('body-parser').type, 'transitive');
-  assert.match(byName('lodash').rest, /✔ audit fix/);
-  assert.match(byName('body-parser').rest, /! express@5\.1\.0/);
-  assert.match(byName('minimist').rest, /✘ no fix/);
+  assert.match(byName('lodash').rest, /✓ audit fix/);
+  assert.match(byName('body-parser').rest, /▲ express@5\.1\.0/);
+  assert.match(byName('minimist').rest, /✗ no fix/);
 
   const findings = jsonFindings([makeProject()], fixture('vulnerable.json'));
   assert.equal(findings.find((f) => f.name === 'express').fix, 'express@5.1.0 (major)');
@@ -197,7 +197,7 @@ test('uses colors only when forced or on a TTY', () => {
 test('reports a clean project with exit code 0', () => {
   const { code, stdout } = run([makeProject()], fixture('clean.json'));
   assert.equal(code, 0);
-  assert.match(stdout, /^ {2}✔ NO KNOWN VULNERABILITIES\s*$/m);
+  assert.match(stdout, /^No known vulnerabilities found\.$/m);
   assert.match(stdout, /Scanned 120 packages\./);
 });
 
@@ -275,7 +275,7 @@ test('--min-severity exits with 0 when everything is filtered out', () => {
   );
   const { code, stdout } = run(['--min-severity', 'high', dir]);
   assert.equal(code, 0);
-  assert.match(stdout, /✔ NO KNOWN VULNERABILITIES {2}\(1 below high hidden\)/);
+  assert.match(stdout, /No known vulnerabilities at or above high found \(1 below high hidden\)\./);
 });
 
 test('rejects an invalid --min-severity with exit code 2', () => {
@@ -377,12 +377,12 @@ test('scans several directories and prints an overview', () => {
   const clean = makeProject({ audit: 'clean.json' });
   const { code, stdout } = run([vulnerable, clean]);
   assert.equal(code, 1);
-  assert.match(stdout, /^┃ DEPSCAN {2}Overview +┃$/m);
+  assert.match(stdout, /^┃ Overview +┃$/m);
   assert.match(stdout, /^ {2}PROJECT\s+PACKAGES\s+CRITICAL\s+HIGH\s+MODERATE\s+LOW\s+STATUS$/m);
-  assert.match(stdout, /\s842\s+1\s+2\s+2\s+1\s+✘ vulnerable$/m);
-  assert.match(stdout, /\s120\s+·\s+·\s+·\s+·\s+✔ clean$/m);
+  assert.match(stdout, /\s842\s+1\s+2\s+2\s+1\s+✗ vulnerable$/m);
+  assert.match(stdout, /\s120\s+·\s+·\s+·\s+·\s+✓ clean$/m);
   assert.match(stdout, /^ {2}Total \(2 projects\)\s+962\s+1\s+2\s+2\s+1$/m);
-  assert.match(stdout, /✘ 6 VULNERABLE PACKAGES {2}in 1 of 2 projects/);
+  assert.match(stdout, /Found 6 vulnerable packages in 1 of 2 projects\./);
   assert.equal(stdout.match(/^┏/gm).length, 2, 'only the vulnerable project gets its own table');
 });
 
@@ -390,8 +390,8 @@ test('sorts the overview by risk', () => {
   const clean = makeProject({ audit: 'clean.json' });
   const vulnerable = makeProject({ audit: 'vulnerable.json' });
   const { stdout } = run([clean, vulnerable]);
-  const overview = stdout.split('DEPSCAN  Overview')[1];
-  assert.ok(overview.indexOf(' 842 ') < overview.indexOf('✔ clean'));
+  const overview = stdout.split('┃ Overview')[1];
+  assert.ok(overview.indexOf(' 842 ') < overview.indexOf('✓ clean'));
 });
 
 test('uses the highest exit code across several directories', () => {
@@ -399,7 +399,7 @@ test('uses the highest exit code across several directories', () => {
   const missing = makeProject({ lockfile: false });
   const { code, stdout, stderr } = run([clean, missing]);
   assert.equal(code, 2);
-  assert.match(stdout, /✘ no lockfile$/m);
+  assert.match(stdout, /✗ no lockfile$/m);
   assert.match(stdout, /1 project could not be scanned/);
   assert.match(stderr, /No package-lock\.json found/);
 
@@ -413,13 +413,13 @@ test('scans every project inside a folder', () => {
   const { code, stdout } = run([root], { COLUMNS: '120' });
   assert.equal(code, 1);
   const projects = stdout
-    .split('DEPSCAN  Overview')[1]
+    .split('┃ Overview')[1]
     .split('\n')
     .filter((line) => /^ {2}\S+ {2,}[\d,]+ {2,}/.test(line) && !line.includes('Total'))
     .map((line) => line.trim().split(/\s{2,}/)[0]);
   assert.deepEqual(projects, ['api', 'kunde-a/frontend', 'group/nested', 'kunde-a/backend', 'web']);
-  assert.match(stdout, /^┃ DEPSCAN {2}1\/2 {2}api +1 critical, 2 high, 2 moderate, 1 low ┃$/m);
-  assert.match(stdout, /^┃ DEPSCAN {2}2\/2 {2}kunde-a\/frontend +1 critical, 2 high, 2 moderate, 1 low ┃$/m);
+  assert.match(stdout, /^┃ 1\/2 {2}api +1 critical, 2 high, 2 moderate, 1 low ┃$/m);
+  assert.match(stdout, /^┃ 2\/2 {2}kunde-a\/frontend +1 critical, 2 high, 2 moderate, 1 low ┃$/m);
   assert.match(stdout, /minimist\n\n\n┏/, 'projects are separated by two blank lines');
   assert.doesNotMatch(stdout, /Scanned 842/, 'the overview has the package counts');
   assert.doesNotMatch(stdout, /Tip:/, 'the next steps run npm update already');
@@ -636,7 +636,7 @@ test('--version matches package.json', () => {
 
 function overviewNames(stdout) {
   return stdout
-    .split('DEPSCAN  Overview')[1]
+    .split('┃ Overview')[1]
     .split('\n')
     .filter((line) => /(vulnerable|clean)$/.test(line))
     .map((line) => line.trim().split(/\s{2,}/)[0]);
@@ -698,7 +698,7 @@ test('copes with npm output that lacks fields', () => {
   assert.doesNotMatch(stderr, /unexpected error/);
   const findings = JSON.parse(run(['--json', odd]).stdout).projects[0].findings;
   assert.deepEqual(findings.map((f) => [f.name, f.severity]), [['x', 'high'], ['y', 'info']]);
-  assert.match(stdout, /✔ clean$/m, 'the other project is still scanned');
+  assert.match(stdout, /✓ clean$/m, 'the other project is still scanned');
 });
 
 test('stops npm audit after --timeout', () => {
