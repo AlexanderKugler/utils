@@ -1481,13 +1481,14 @@ function renderMulti(results, skipped, options) {
     closing.push(
       `${found} in ${vulnerable.length} of ${plural(results.length, "project")}.${note}`,
     );
-  } else {
+  } else if (sum.projects > 0) {
     closing.push(
       s.green(
         `${renderFound(sum, options).replace(/\.$/, "")} in ${plural(sum.projects, "project")}.`,
       ),
     );
   }
+  // With no project scanned there is no result to report; the red line below says why.
   if (sum.failed)
     closing.push(
       s.red(

@@ -751,3 +751,14 @@ test('gives every project the width of the widest table', () => {
   assert.equal(linkColumns[0], linkColumns[1], 'LINK sits at the same column in both tables');
   assert.ok(banners[0].length < 250, 'no wider than the widest table');
 });
+
+test('does not report a clean result when no project could be scanned', () => {
+  const a = makeProject({ name: 'a' });
+  const b = makeProject({ name: 'b' });
+  fs.writeFileSync(path.join(a, 'stub-audit.json'), 'not json');
+  fs.writeFileSync(path.join(b, 'stub-audit.json'), 'not json');
+  const { code, stdout } = run([a, b]);
+  assert.equal(code, 3);
+  assert.doesNotMatch(stdout, /No known vulnerabilities/);
+  assert.match(stdout, /2 projects could not be scanned/);
+});
