@@ -7,6 +7,7 @@ Tools I use across all projects. Each folder is self-contained: no shared code, 
 | [depscan](depscan/) | Checks npm projects for known vulnerabilities, using only `package-lock.json` | `depscan ~/projects` |
 | [precommit](precommit/) | Runs a project's pre-commit checks as a live checklist | `precommit my-shop` |
 | [klartext](klartext/) | Claude Code skill that keeps written text free of typical AI phrasing, in English and German | `/klartext README.md` in Claude Code |
+| [ports](ports/) | Shows running dev servers (project, folder, since when, who started them) and stops them | `ports` |
 
 Details and all options are in each tool's own README.
 
@@ -18,6 +19,7 @@ cd ~/projects/utils
 
 (cd depscan && npm link)
 (cd precommit && npm link)
+(cd ports && npm link)
 mkdir -p ~/.claude/skills && ln -s ~/projects/utils/klartext ~/.claude/skills/klartext
 ```
 
