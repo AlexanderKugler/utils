@@ -1,6 +1,6 @@
 # utils
 
-Tools I use across all projects. Each folder is self-contained: no shared code, no dependencies, Node.js 18 or newer.
+Tools I use across all projects. No dependencies, Node.js 18 or newer. The only shared code is the terminal style in [lib/term.cjs](lib/term.cjs).
 
 | Tool | What it does | Run it with |
 | --- | --- | --- |
@@ -46,9 +46,30 @@ git diff | node klartext/scripts/scan.mjs --diff -
 
 Tools must work on any project without registering it first. Per-project settings, like `precommit/projects/`, are optional.
 
+## Terminal style
+
+All tools draw their output with [lib/term.cjs](lib/term.cjs), so they look the same:
+
+```
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ TOOL  target  detail                       short result ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+
+  ✔ passed   ! worth a look   ✘ failed   · pending   – skipped
+
+  ✔ ALL CHECKS PASSED  (4.8s)        green, yellow or red bar as the last line
+```
+
+- Every run starts with the banner and ends with one verdict line. Both are also printed in pipes, as plain text.
+- Content is indented by two spaces.
+- Colours only on a terminal, or with `FORCE_COLOR=1`. `NO_COLOR=1` turns them off.
+- Spinners, live redraws and logos only on a terminal.
+- Errors go to stderr as `✘ tool: message`.
+
+A new tool uses the same module: `require("../lib/term.cjs")` or `import term from "../lib/term.cjs"`.
+
 ## Tests
 
 ```sh
-(cd depscan && npm test)
-node --test klartext/scripts/*.test.mjs
+precommit .          # in this folder: runs the tests of every tool
 ```

@@ -17,6 +17,8 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
+// Shared look of all utils: banner, marks, spinner, verdict line.
+const term = require("../lib/term.cjs");
 
 // Kept in sync with package.json by a test, so depscan.js also works on its own.
 const VERSION = "1.2.0";
@@ -770,11 +772,7 @@ function styles(color) {
   const wrap = (code) => (text) =>
     color && code ? `\x1b[${code}m${text}${RESET}` : text;
   return {
-    bold: wrap("1"),
-    dim: wrap("2"),
-    green: wrap("32"),
-    yellow: wrap("33"),
-    red: wrap("31"),
+    ...term.styles(color),
     severity: (severity) => wrap(COLORS[severity]),
     // " CRITICAL " on a colored background; the column padding stays plain.
     badge: (severity, label) => (padded) =>
@@ -914,10 +912,10 @@ function versionCell(finding, s) {
 }
 
 function fixCell(finding, s) {
-  if (finding.fix.kind === "auto") return cell("✓ audit fix", s.dim);
+  if (finding.fix.kind === "auto") return cell(`${term.MARK.ok} audit fix`, s.dim);
   if (finding.fix.kind === "major")
-    return cell(`▲ ${finding.fix.target}`, s.yellow);
-  return cell("✗ no fix", s.red);
+    return cell(`${term.MARK.warn} ${finding.fix.target}`, s.yellow);
+  return cell(`${term.MARK.fail} no fix`, s.red);
 }
 
 // Returns the table as text plus its visible width (for the banner). With
@@ -1215,9 +1213,10 @@ function renderFound({ findings, counts, hidden }, { color, minSeverity }) {
 
 // A framed banner that starts each project, so projects are easy to tell
 // apart while scrolling. The frame is dim; only the counts are colored.
+// Drawn by the shared lib/term.cjs, like the banners of the other utils.
 //
 //   ┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
-//   ┃ 2/6  test  ~/projects/test   3 critical, 23 high ┃
+//   ┃ DEPSCAN  2/6  test  ~/projects/test   3 critical, 23 high ┃
 //   ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
 function renderBanner(
   { title, subtitle, counter, counts },
@@ -1225,46 +1224,11 @@ function renderBanner(
   contentWidth,
 ) {
   const { color, width, minSeverity } = options;
-  const s = styles(color);
-  const boxWidth = Math.min(width, Math.max(contentWidth, 60));
-  const inner = boxWidth - 4;
-
-  const leftPlain = [counter, title, subtitle].filter(Boolean).join("  ");
-  const rightPlain = counts ? renderCounts(counts, minSeverity, false) : "";
-  // Drop the path rather than break the frame in a narrow terminal, and
-  // then shorten the title.
-  if (leftPlain.length + 2 + rightPlain.length > inner) {
-    if (subtitle) {
-      return renderBanner({ title, counter, counts }, options, contentWidth);
-    }
-    const room =
-      inner - 2 - rightPlain.length - (counter ? counter.length + 2 : 0);
-    if (title.length > room && room > 0) {
-      const short = truncateStart(title, room);
-      return renderBanner(
-        { title: short, counter, counts },
-        options,
-        contentWidth,
-      );
-    }
-  }
-  const left = [
-    counter && s.dim(counter),
-    s.bold(title),
-    subtitle && s.dim(subtitle),
-  ]
-    .filter(Boolean)
-    .join("  ");
   const right = counts ? renderCounts(counts, minSeverity, color) : "";
-  const gap = " ".repeat(
-    Math.max(2, inner - leftPlain.length - rightPlain.length),
+  return term.banner(
+    { tool: "depscan", counter, title, subtitle, right },
+    { s: styles(color), width, contentWidth },
   );
-  const rule = "━".repeat(boxWidth - 2);
-  return [
-    s.dim(`┏${rule}┓`),
-    `${s.dim("┃")} ${left}${gap}${right} ${s.dim("┃")}`,
-    s.dim(`┗${rule}┛`),
-  ].join("\n");
 }
 
 // --- Projects --------------------------------------------------------------
@@ -1298,29 +1262,42 @@ function renderProject(result, { title, subtitle, counter }, options) {
 }
 
 // The counts per severity are in the banner already; what is left for the
-// end is how much was scanned, what the filter hid and, when npm audit fix
-// is part of the fix, the tip about npm update.
+// end is how much was scanned, what the filter hid, the tip about npm update
+// (when npm audit fix is part of the fix) and the verdict line.
 function renderSingle(result, options) {
   const s = styles(options.color);
-  if (result.findings.length === 0) {
-    return `${s.green(renderFound(result, options))}\n${s.dim(renderScanned(result.scanned))}`;
-  }
   const title = path.basename(result.dir);
   const location = homePath(result.dir);
+  const subtitle = location === title ? null : location;
   const hidden = result.hidden
     ? ` ${result.hidden} more below ${options.minSeverity} hidden.`
     : "";
+
+  if (result.findings.length === 0) {
+    return [
+      renderBanner({ title, subtitle }, options, 0),
+      "",
+      INDENT + s.dim(renderScanned(result.scanned)),
+      "",
+      term.verdict(
+        "ok",
+        "No known vulnerabilities",
+        s,
+        result.hidden ? `(${result.hidden} below ${options.minSeverity} hidden)` : "",
+      ),
+    ].join("\n");
+  }
   const lines = [
-    renderProject(
-      result,
-      { title, subtitle: location === title ? null : location },
-      options,
-    ),
+    renderProject(result, { title, subtitle }, options),
     "",
     INDENT + s.dim(`${renderScanned(result.scanned)}${hidden}`),
   ];
   if (summarizeFixes(result.findings).auto)
     lines.push(...renderUpdateTip(options.width, s));
+  lines.push(
+    "",
+    term.verdict("fail", plural(result.findings.length, "vulnerable package"), s),
+  );
   return lines.join("\n");
 }
 
@@ -1339,10 +1316,14 @@ function renderOverviewTable(results, options) {
       ? cell(formatNumber(value), s.severity(severity))
       : cell("·", s.dim);
   const status = (result) => {
-    if (result.error) return cell(`✗ ${errorStatus(result.error)}`, s.red);
+    if (result.error)
+      return cell(`${term.MARK.fail} ${errorStatus(result.error)}`, s.red);
     if (result.findings.length > 0)
-      return cell("✗ vulnerable", s.severity(result.findings[0].severity));
-    return cell("✓ clean", s.green);
+      return cell(
+        `${term.MARK.fail} vulnerable`,
+        s.severity(result.findings[0].severity),
+      );
+    return cell(`${term.MARK.ok} clean`, s.green);
   };
 
   const headers = [
@@ -1472,22 +1453,8 @@ function renderMulti(results, skipped, options) {
     ),
   );
 
+  // Problems that are not findings; the verdict line sums up the rest.
   const closing = [];
-  if (sum.findings.length > 0) {
-    const note = sum.hidden
-      ? ` ${sum.hidden} more below ${options.minSeverity} hidden.`
-      : "";
-    const found = `Found ${plural(sum.findings.length, "vulnerable package")}`;
-    closing.push(
-      `${found} in ${vulnerable.length} of ${plural(results.length, "project")}.${note}`,
-    );
-  } else {
-    closing.push(
-      s.green(
-        `${renderFound(sum, options).replace(/\.$/, "")} in ${plural(sum.projects, "project")}.`,
-      ),
-    );
-  }
   if (sum.failed)
     closing.push(
       s.red(
@@ -1499,21 +1466,41 @@ function renderMulti(results, skipped, options) {
       s.dim(`Skipped ${plural(skipped, "folder")} without package-lock.json.`),
     );
 
+  let verdictLine;
+  if (sum.findings.length > 0) {
+    verdictLine = term.verdict(
+      "fail",
+      plural(sum.findings.length, "vulnerable package"),
+      s,
+      `in ${vulnerable.length} of ${plural(results.length, "project")}`,
+    );
+  } else if (sum.failed) {
+    verdictLine = term.verdict("fail", "Scan incomplete", s);
+  } else {
+    const hidden = sum.hidden
+      ? `, ${sum.hidden} below ${options.minSeverity} hidden`
+      : "";
+    verdictLine = term.verdict(
+      "ok",
+      "No known vulnerabilities",
+      s,
+      `in ${plural(sum.projects, "project")}${hidden}`,
+    );
+  }
+
   const table = renderOverviewTable(results, options);
-  sections.push(
-    [
-      renderBanner(
-        { title: "Overview" },
-        options,
-        Math.max(table.width, tableWidth),
-      ),
-      "",
-      table.text,
-      "",
-      ...closing.map((line) => INDENT + line),
-      ...renderNextSteps(vulnerable, options.width, s),
-    ].join("\n"),
-  );
+  const overview = [
+    renderBanner(
+      { title: "Overview" },
+      options,
+      Math.max(table.width, tableWidth),
+    ),
+    "",
+    table.text,
+  ];
+  if (closing.length) overview.push("", ...closing.map((line) => INDENT + line));
+  overview.push(...renderNextSteps(vulnerable, options.width, s), "", verdictLine);
+  sections.push(overview.join("\n"));
   return sections.join("\n\n\n");
 }
 
@@ -1737,7 +1724,7 @@ function outputOptions(stream, env) {
   return { color, width, links: linkMode(stream, env) };
 }
 
-const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+const SPINNER = term.SPINNER;
 const BAR_WIDTH = 20;
 const HIDE_CURSOR = "\x1b[?25l";
 const SHOW_CURSOR = "\x1b[?25h";
@@ -1751,12 +1738,7 @@ function formatElapsed(ms) {
 
 // "━━━━━━━━╺─────────": the done part in green, the rest dim.
 function progressBar(done, total, s) {
-  const filled = Math.round((done / total) * BAR_WIDTH);
-  const rest = BAR_WIDTH - filled;
-  return (
-    s.green("━".repeat(filled)) +
-    s.dim(rest > 0 ? `╺${"─".repeat(rest - 1)}` : "")
-  );
+  return term.progressBar(done, total, s, { width: BAR_WIDTH });
 }
 
 // Shows an animated status line on stderr while npm audit runs:
@@ -1779,7 +1761,7 @@ function createProgress(targets, stream) {
     // One column less than the terminal, so the line never wraps and \r
     // always returns to its start.
     const width = (stream.columns || DEFAULT_WIDTH) - 1;
-    const spinner = s.severity("critical")(SPINNER[frame++ % SPINNER.length]);
+    const spinner = s.cyan(SPINNER[frame++ % SPINNER.length]);
     const elapsed = s.dim(formatElapsed(Date.now() - started));
     let line;
     if (single) {
@@ -1815,7 +1797,7 @@ function createProgress(targets, stream) {
 
   stream.write(HIDE_CURSOR);
   draw();
-  const timer = setInterval(draw, 80);
+  const timer = setInterval(draw, term.SPINNER_INTERVAL);
   timer.unref();
   return {
     start(name) {
@@ -1852,6 +1834,12 @@ function writeReport(results, skipped, multi, args) {
   }
 }
 
+// "✘ depscan: message" on stderr, red on a terminal.
+function writeError(message) {
+  const s = term.styles(term.colorEnabled(process.stderr));
+  process.stderr.write(`${term.errorLine("depscan", message, s)}\n`);
+}
+
 // Writes the Markdown report; returns false if the file could not be written.
 function writeMarkdown(results, skipped, args) {
   try {
@@ -1862,9 +1850,7 @@ function writeMarkdown(results, skipped, args) {
     process.stderr.write(`Report written to ${args.out}\n`);
     return true;
   } catch (err) {
-    process.stderr.write(
-      `depscan: Could not write ${args.out}: ${err.message}\n`,
-    );
+    writeError(`Could not write ${args.out}: ${err.message}`);
     return false;
   }
 }
@@ -1872,7 +1858,7 @@ function writeMarkdown(results, skipped, args) {
 // An error that stops the whole run. Scripts that parse --json get JSON even
 // then.
 function writeFatal(err, json) {
-  process.stderr.write(`depscan: ${err.message}\n`);
+  writeError(err.message);
   if (json) {
     const error = { message: err.message, exitCode: err.exitCode };
     process.stdout.write(
@@ -1907,7 +1893,7 @@ async function main(argv) {
 
     for (const result of results.filter((r) => r.error)) {
       const prefix = multi ? `${result.name}: ` : "";
-      process.stderr.write(`depscan: ${prefix}${result.error.message}\n`);
+      writeError(`${prefix}${result.error.message}`);
     }
     writeReport(results, skipped, multi, args);
 
@@ -1937,7 +1923,7 @@ if (require.main === module) {
       process.exitCode = code;
     },
     (err) => {
-      process.stderr.write(`depscan: unexpected error: ${err.stack || err}\n`);
+      writeError(`unexpected error: ${err.stack || err}`);
       process.exitCode = EXIT.NPM_ERROR;
     },
   );

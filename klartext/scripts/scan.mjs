@@ -11,8 +11,10 @@
 //   --diff             input is a unified diff; only "+" lines are scanned
 //   --fail-above <n>   exit 1 if any input scores above n (for hooks and CI)
 
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+// Shared look of all utils: banner, marks, verdict line.
+import term from "../../lib/term.cjs";
 
 // Unicode-aware word boundaries: \b ignores umlauts and breaks after "!".
 const W = (source, flags = "gi") => new RegExp(`(?<![\\p{L}\\p{N}_])(?:${source})(?![\\p{L}\\p{N}_])`, flags + "u");
@@ -121,11 +123,50 @@ export function scanDiff(diff) {
   return [...files].map(([name, lines]) => scanLines(lines, name));
 }
 
-export function verdict(score) {
-  if (score >= 6) return "strong cluster, rewrite";
-  if (score >= 3) return "noticeable, review flagged lines";
-  if (score >= 1) return "a few tells, probably fine";
-  return "clean";
+/** Rating of a score: kind (for colour and mark) and a short text. */
+export function rate(score) {
+  if (score >= 6) return { kind: "fail", text: "rewrite" };
+  if (score >= 3) return { kind: "warn", text: "worth a closer look" };
+  if (score >= 1) return { kind: "ok", text: "a few tells" };
+  return { kind: "ok", text: "clean" };
+}
+
+export const verdict = (score) => rate(score).text;
+
+/** Terminal report: a banner per file, findings grouped by pattern, one verdict line at the end. */
+function printReport(results) {
+  const s = term.styles(term.colorEnabled(process.stdout));
+  const width = process.stdout.columns || 80;
+  const colorOf = { ok: s.green, warn: s.yellow, fail: s.red };
+  if (!results.length) {
+    console.log(`${term.INDENT}${s.dim("No Markdown or text changes to scan.")}`);
+    return;
+  }
+  for (const r of results) {
+    const { kind, text } = rate(r.score);
+    const right = r.ignored ? s.dim("skipped (ignore marker)") : colorOf[kind](`score ${r.score} · ${text}`);
+    console.log(term.banner({ tool: "klartext", title: r.name, subtitle: r.ignored ? null : `${r.words} words`, right }, { s, width }));
+    if (r.ignored) {
+      console.log("");
+      continue;
+    }
+    const byCat = {};
+    for (const h of r.hits) (byCat[h.category] ||= []).push(h);
+    const groups = Object.entries(byCat).sort((a, b) => b[1].length - a[1].length);
+    if (groups.length) console.log("");
+    for (const [cat, hs] of groups) {
+      console.log(`${term.INDENT}${s.mark.warn} ${s.bold(cat)} ${s.dim(`(${hs.length})`)}`);
+      for (const h of hs.slice(0, 12)) console.log(`${term.INDENT}    ${s.dim((h.line ? `L${h.line}` : "").padEnd(5))}${h.match}`);
+      if (hs.length > 12) console.log(`${term.INDENT}    ${s.dim(`… ${hs.length - 12} more`)}`);
+    }
+    console.log("");
+  }
+  const scanned = results.filter((r) => !r.ignored);
+  if (!scanned.length) return;
+  const worst = Math.max(...scanned.map((r) => r.score));
+  const { kind, text } = rate(worst);
+  const detail = scanned.length > 1 ? `highest score ${worst} in ${scanned.length} files` : `score ${worst}`;
+  console.log(term.verdict(kind, text, s, detail));
 }
 
 function main(argv) {
@@ -136,7 +177,7 @@ function main(argv) {
   const valueIdx = failIdx >= 0 ? failIdx + 1 : -1;
   const inputs = argv.filter((a, i) => i !== valueIdx && (a === "-" || !a.startsWith("-")));
   if (!inputs.length || argv.includes("--help") || argv.includes("-h")) {
-    console.error("usage: scan.mjs <file...> | scan.mjs -   [--diff] [--json] [--fail-above <score>]");
+    console.error("Usage: scan.mjs <file...> | scan.mjs -   [--diff] [--json] [--fail-above <score>]");
     return 2;
   }
   const read = (p) => readFileSync(p === "-" ? 0 : p, "utf8");
@@ -147,23 +188,17 @@ function main(argv) {
   if (json) {
     console.log(JSON.stringify(results, null, 2));
   } else {
-    if (!results.length) console.log("No Markdown or text changes to scan.");
-    for (const r of results) {
-      if (r.ignored) {
-        console.log(`\n${r.name}: skipped (${IGNORE_MARKER})`);
-        continue;
-      }
-      console.log(`\n${r.name}: ${r.words} words, score ${r.score} (${verdict(r.score)})`);
-      const byCat = {};
-      for (const h of r.hits) (byCat[h.category] ||= []).push(h);
-      for (const [cat, hs] of Object.entries(byCat).sort((a, b) => b[1].length - a[1].length)) {
-        console.log(`  ${cat} (${hs.length})`);
-        for (const h of hs.slice(0, 12)) console.log(`    ${h.line ? "L" + h.line : "  "}  ${h.match}`);
-        if (hs.length > 12) console.log(`    … ${hs.length - 12} more`);
-      }
-    }
+    printReport(results);
   }
   return results.some((r) => r.score > failAbove) ? 1 : 0;
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) process.exitCode = main(process.argv.slice(2));
+// Run as a command, also through a symlink such as ~/.claude/skills/klartext.
+const isMain = () => {
+  try {
+    return realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
+  } catch {
+    return false;
+  }
+};
+if (isMain()) process.exitCode = main(process.argv.slice(2));

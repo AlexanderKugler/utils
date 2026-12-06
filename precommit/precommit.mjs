@@ -33,6 +33,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { detectParts } from './lib/detect.mjs';
 import { subFolders } from './lib/files.mjs';
+// Shared look of all utils: banner, marks, spinner, verdict line.
+import term from '../lib/term.cjs';
 
 // ---------------------------------------------------------------------------------------------
 // 1. Command line
@@ -65,7 +67,7 @@ Projects: ${rootFolders.map((dir) => path.basename(dir)).join(', ') || `none in 
 
 /** Prints a message and exits with the "bad argument" code. */
 function fail(message) {
-  console.error(message);
+  console.error(term.errorLine('precommit', message, term.styles(term.colorEnabled(process.stderr))));
   process.exit(2);
 }
 
@@ -127,31 +129,20 @@ const selected = Object.entries(config.parts).filter(([key]) => !requested || ke
 // ---------------------------------------------------------------------------------------------
 
 // Colour is used in a real terminal, or when FORCE_COLOR is set; NO_COLOR always turns it off.
-const useColor = (process.stdout.isTTY || process.env.FORCE_COLOR) && !process.env.NO_COLOR;
+const useColor = term.colorEnabled(process.stdout);
 
 // The live checklist redraws lines in place, which only works in an interactive terminal.
 // In CI or when piped, every finished step is printed as one plain line instead.
-const interactive = Boolean(process.stdout.isTTY) && !process.env.CI;
+const interactive = term.interactive(process.stdout);
 
 // 24-bit ("true") colour is not available everywhere; without it we fall back to 256 colours.
 const truecolor =
   ['truecolor', '24bit'].includes(process.env.COLORTERM ?? '') ||
   ['iTerm.app', 'WezTerm', 'vscode'].includes(process.env.TERM_PROGRAM ?? '');
 
-/** Wraps text in an ANSI style code (e.g. '1' = bold, '31' = red), or returns it unchanged. */
-const paint = (code, text) => (useColor ? `\x1b[${code}m${text}\x1b[0m` : text);
-const dim = (text) => paint('2', text);
-const red = (text) => paint('31', text);
-const green = (text) => paint('32', text);
-const yellow = (text) => paint('33', text);
-const cyan = (text) => paint('36', text);
-
-/**
- * A coloured label: bold text on a background colour.
- * Backgrounds: 41 = red, 42 = green, 107 = white. Text is white (97) unless `foreground` is given.
- */
-const bar = (text, background, foreground = '97') =>
-  paint(`1;${foreground};${background}`, `  ${text}  `);
+// Colours, marks and bars come from the shared lib/term.cjs.
+const s = term.styles(useColor);
+const { dim, red, yellow, cyan } = s;
 
 /** Nearest colour of the 256-colour palette (a 6x6x6 colour cube starting at index 16). */
 const to256 = ([r, g, b]) =>
@@ -167,15 +158,15 @@ const rgb = (color, text, extra = '') =>
 const seconds = (start) => ((Date.now() - start) / 1000).toFixed(1);
 
 /** Removes colour codes, so the output of the tools can be searched with plain regexes. */
-const stripAnsi = (text) => text.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '');
+const { stripAnsi } = term;
 
 // ---------------------------------------------------------------------------------------------
 // 3. Logo
 // ---------------------------------------------------------------------------------------------
 
 // With a logo in its config, a project gets three pieces of 8 rows printed side by side: the left
-// animal, the title (the project's name above "PRECOMMIT") and the right animal. Without one,
-// the name is printed as plain text above "PRECOMMIT".
+// animal, the title (the project's name above "PRECOMMIT") and the right animal. It is decoration,
+// so it is only shown on a terminal; the banner below it is printed for every project.
 const PRECOMMIT = [
   ' ___  ___  ___   ___   ___   __  __  __  __  ___  _____ ',
   '| _ \\| _ \\| __| / __| / _ \\ |  \\/  ||  \\/  ||_ _||_   _|',
@@ -202,12 +193,6 @@ const animal = (row, { bold = '', grey = '' }) =>
 
 /** Prints the logo: left animal, title and (if there is room) the right animal. */
 function printLogo(logo) {
-  if (!logo) {
-    for (const row of [projectName.toUpperCase(), ...PRECOMMIT]) {
-      console.log(`  ${rgb(WHITE, row, '1;')}`.trimEnd());
-    }
-    return;
-  }
   const { title, left, right } = logo;
   const rows = [...title, ...PRECOMMIT];
   const titleWidth = Math.max(...rows.map((row) => row.length));
@@ -395,7 +380,7 @@ function logFinishedStep(part, step) {
 // 6. Live rendering
 // ---------------------------------------------------------------------------------------------
 
-const FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏']; // spinner
+const FRAMES = term.SPINNER;
 let frame = 0; // index of the current spinner frame, advanced on every redraw
 
 // Longest step name, so that the columns of all parts line up.
@@ -404,21 +389,8 @@ const nameWidth = Math.max(...state.flatMap((part) => part.steps.map((s) => s.na
 // Width of the part names in the non-interactive output.
 const keyWidth = Math.max(8, ...state.map((part) => part.key.length + 1));
 
-// Characters of the progress bar: a slightly heavier line for the done part, a thin one for the rest.
-// For a much thicker bar try '█' / '░'.
-const BAR_FILLED = '━';
-const BAR_EMPTY = '─';
-
-/**
- * A 10-cell progress line: the finished part in colour (green, or red when `failed`), the rest dimmed.
- */
-const progressBar = (done, total, failed) => {
-  const cells = 10;
-  const filled = Math.round((done / total) * cells);
-  // The filled part is green (red once a step failed); only the empty part is dimmed.
-  const fill = (failed ? red : green)(BAR_FILLED.repeat(filled));
-  return fill + dim(BAR_EMPTY.repeat(cells - filled));
-};
+/** A 10-cell progress line, green (red once a step failed). */
+const progressBar = (done, total, failed) => term.progressBar(done, total, s, { failed: Boolean(failed) });
 
 /** The line of a finished step: mark, name, duration and result text. */
 const resultLine = (mark, step, text) =>
@@ -457,17 +429,17 @@ function stepLine(step) {
       // Yellow: worth a look (outdated packages, rewritten files), but not a failure.
       const warning = step.result.outdated || step.result.unknown;
       return resultLine(
-        warning ? yellow('!') : green('✔'),
+        warning ? s.mark.warn : s.mark.ok,
         step,
         warning || step.result.changed ? yellow(step.result.text) : step.result.text,
       );
     }
     case 'failed':
-      return resultLine(red('✘'), step, red('failed'));
+      return resultLine(s.mark.fail, step, red('failed'));
     case 'skipped':
-      return dim(`  –  ${step.name} (skipped)`);
+      return dim(`  ${term.MARK.skipped}  ${step.name} (skipped)`);
     default: // pending
-      return dim(`  ·  ${step.name}`);
+      return dim(`  ${term.MARK.pending}  ${step.name}`);
   }
 }
 
@@ -476,7 +448,7 @@ function renderLines() {
   return state.flatMap((part) => {
     const done = part.steps.filter((step) => step.status === 'done').length;
     const total = part.steps.length;
-    const title = bar(`▶ ${part.key.toUpperCase()}`, 107, '30'); // black on white
+    const title = s.bar(`▶ ${part.key.toUpperCase()}`, 'label'); // black on white
     const progress = `${progressBar(done, total, part.failedStep)} ${done}/${total}`;
     const header = `${title} ${progress}`;
     return [header, ...part.steps.map(stepLine), ''];
@@ -502,8 +474,27 @@ function draw() {
 // 7. Main flow
 // ---------------------------------------------------------------------------------------------
 
-console.log('');
-printLogo(config.logo);
+const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
+
+// Header: the project's animal logo (terminal only), then the banner all utils start with.
+const stepCount = state.reduce((sum, part) => sum + part.steps.length, 0);
+const where = projectDir.startsWith(homedir()) ? `~${projectDir.slice(homedir().length)}` : projectDir;
+if (config.logo && interactive) {
+  console.log('');
+  printLogo(config.logo);
+  console.log('');
+}
+console.log(
+  term.banner(
+    {
+      tool: 'precommit',
+      title: requested ? `${projectName} › ${requested}` : projectName,
+      subtitle: where,
+      right: dim(`${plural(state.length, 'part')}, ${plural(stepCount, 'step')}`),
+    },
+    { s, width: process.stdout.columns || 80 },
+  ),
+);
 console.log('');
 
 const startAll = Date.now();
@@ -513,7 +504,7 @@ if (interactive) {
   process.stdout.write('\x1b[?25l');
   process.on('exit', () => process.stdout.write('\x1b[?25h'));
   draw();
-  timer = setInterval(draw, 80); // spinner + running time
+  timer = setInterval(draw, term.SPINNER_INTERVAL); // spinner + running time
 }
 
 // All parts run at the same time; this resolves when every step has finished or failed.
@@ -522,6 +513,8 @@ await Promise.all(state.map(runPart));
 if (interactive) {
   clearInterval(timer);
   draw(); // final state of the checklist
+} else {
+  console.log(''); // the live view ends with a blank line; keep the same gap in plain output
 }
 
 // Remember the steps that passed, so the next run can compare with them. Steps that failed or
@@ -579,7 +572,7 @@ const failures = state.filter((part) => part.failedStep);
 for (const part of failures) {
   const step = part.failedStep;
   const title = `OUTPUT OF ${part.key.toUpperCase()} › ${step.name.toUpperCase()}`;
-  console.log(`${bar(title, 41)}\n`);
+  console.log(`${s.bar(title, 'fail')}\n`);
   step.output
     .replace(/\s+$/, '')
     .split('\n')
@@ -589,10 +582,10 @@ for (const part of failures) {
 
 // One final verdict line at the very bottom, where the eye ends up.
 if (failures.length === 0) {
-  console.log(bar(`ALL CHECKS PASSED  (${seconds(startAll)}s) - ready to commit`, 42));
+  console.log(term.verdict('ok', 'All checks passed', s, `(${seconds(startAll)}s) - ready to commit`));
 } else {
   const names = failures.map((part) => `${part.key} › ${part.failedStep.name}`);
-  console.log(bar(`FAILED: ${names.join(', ')}`, 41));
+  console.log(term.verdict('fail', 'Failed', s, names.join(', ')));
   console.log(`  Fix it and run "precommit ${args.join(' ')}" again.`);
 }
 console.log('');
