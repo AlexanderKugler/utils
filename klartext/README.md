@@ -35,7 +35,23 @@ pbpaste | node scripts/scan.mjs -               # clipboard
 git diff main | node scripts/scan.mjs --diff -  # only added lines in .md and .txt files
 node scripts/scan.mjs --fail-above 3 out.txt    # exit 1 above score 3
 node scripts/scan.mjs --json notes.md           # JSON output
+node scripts/scan.mjs --all long.md             # terminal view: every hit, not only the first 30
 ```
+
+In a terminal, the hits are shown as a table, one row per hit:
+
+```
+  KLARTEXT  demo.md                                          39.2  rewrite
+
+  LINE  PATTERN                MATCH
+     3  cliché                 In der heutigen schnelllebigen Welt
+     3  significance claim     eine entscheidende Rolle
+    10  chat residue           Ich hoffe, das hilft
+
+  ✘ 3 hits · rewrite
+```
+
+In a pipe, and so when Claude runs it, the output is a plain list grouped by pattern.
 
 The score is weighted hits per 100 words:
 
@@ -64,6 +80,7 @@ assert.ok(scan(generatedText).score < 3);
 | `references/examples.md` | Before and after rewrites (commits, PRs, READMEs, letters, UI copy) |
 | `references/prompt-block.md` | Ready-made block for system prompts of apps that generate text, in English and German |
 | `scripts/scan.mjs` | Scanner |
+| `scripts/render.mjs` | Terminal view as a table |
 
 ## Tests
 
