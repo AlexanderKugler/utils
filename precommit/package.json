@@ -1,0 +1,13 @@
+{
+  "name": "precommit",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Run the pre-commit checks of a project as a live checklist",
+  "bin": {
+    "precommit": "precommit.mjs"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "license": "MIT"
+}
