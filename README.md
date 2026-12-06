@@ -1,14 +1,53 @@
 # utils
 
-Small command line tools that work across projects.
+Tools I use across all projects. Each folder is self-contained: no shared code, no dependencies, Node.js 18 or newer.
 
-| Tool                     | What it does                                              |
-| ------------------------ | --------------------------------------------------------- |
-| [depscan](depscan/)      | Scans npm projects for known vulnerabilities              |
-| [precommit](precommit/)  | Runs the pre-commit checks of any project: `precommit <name>` |
-| [ai-tells](ai-tells/)    | Claude Code skill that keeps prose free of AI writing tells (`/ai-tells`) |
+| Tool | What it does | Run it with |
+| --- | --- | --- |
+| [depscan](depscan/) | Checks npm projects for known vulnerabilities, using only `package-lock.json` | `depscan ~/projects` |
+| [precommit](precommit/) | Runs a project's pre-commit checks as a live checklist | `precommit lern-maus` |
+| [ai-tells](ai-tells/) | Claude Code skill that keeps written text free of typical AI phrasing, in English and German | `/ai-tells README.md` in Claude Code |
 
-Install a tool globally with `npm link` inside its folder. The link belongs to the active Node.js version, so repeat it after switching versions.
+Details and all options are in each tool's own README.
 
-`ai-tells` is a Claude Code skill, not an npm tool. It is linked into Claude Code with
-`ln -s ~/projects/utils/ai-tells ~/.claude/skills/ai-tells`.
+## Setup on a new machine
+
+```sh
+git clone git@github.com:AlexanderKugler/utils.git ~/projects/utils
+cd ~/projects/utils
+
+(cd depscan && npm link)
+(cd precommit && npm link)
+mkdir -p ~/.claude/skills && ln -s ~/projects/utils/ai-tells ~/.claude/skills/ai-tells
+```
+
+`npm link` belongs to the active Node.js version. After `nvm use <other version>`, run it again.
+
+The skill is a symlink, so edits in this folder take effect in Claude Code right away. Claude applies it on its own when writing READMEs, commits, PR texts, letters or UI copy. `/ai-tells <file>` checks an existing text.
+
+## Quick reference
+
+```sh
+depscan                          # current project
+depscan ~/projects --min-severity high
+
+precommit .                      # project in the current folder
+precommit lern-maus web          # one part only
+
+node ai-tells/scripts/scan.mjs text.md   # AI-tells scanner without Claude
+pbpaste | node ai-tells/scripts/scan.mjs -
+```
+
+## Adding a tool
+
+1. Create a folder with its own `README.md`.
+2. For a command line tool, add a `package.json` with a `bin` entry, then run `npm link` in the folder.
+3. Add a row to the table above.
+
+Tools must work on any project without registering it first. Per-project settings, like `precommit/projects/`, are optional.
+
+## Tests
+
+```sh
+cd depscan && npm test
+```

@@ -7,15 +7,14 @@ It runs `npm audit --package-lock-only` on the `package-lock.json`, so `node_mod
 ## Install
 
 ```sh
-git clone <repo-url> depscan
-cd depscan
+cd ~/projects/utils/depscan
 npm link
 ```
 
 Or without `npm link`, add an alias to `~/.zshrc` or `~/.bashrc`:
 
 ```sh
-alias depscan="node /path/to/depscan/depscan.js"
+alias depscan="node ~/projects/utils/depscan/depscan.js"
 ```
 
 On WSL, make sure `which npm` points to the Linux npm, not the Windows one under `/mnt/c/`.
