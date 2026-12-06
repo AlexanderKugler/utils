@@ -19,7 +19,7 @@ const path = require("node:path");
 const { spawn } = require("node:child_process");
 
 // Kept in sync with package.json by a test, so depscan.js also works on its own.
-const VERSION = "1.1.0";
+const VERSION = "1.2.0";
 
 const EXIT = {
   OK: 0,
