@@ -39,7 +39,9 @@ if (mode) {
   const problems = files.map((file) => check(path.relative(process.cwd(), file))).filter(Boolean);
   if (problems.length > 0) {
     console.log(problems.join('\n\n'));
-    process.exit(1);
+    // exitCode instead of exit(): a piped stdout is written asynchronously and would be cut off.
+    process.exitCode = 1;
+  } else {
+    console.log(`${files.length} file(s) ok`);
   }
-  console.log(`${files.length} file(s) ok`);
 }

@@ -27,7 +27,7 @@
 
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync, writeSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -65,7 +65,8 @@ Projects: ${rootFolders.map((dir) => path.basename(dir)).join(', ') || `none in 
 
 /** Prints a message and exits with the "bad argument" code. */
 function fail(message) {
-  console.error(message);
+  // writeSync, because process.exit() right after an asynchronous write to a pipe can lose it.
+  writeSync(2, `${message}\n`);
   process.exit(2);
 }
 
@@ -89,7 +90,7 @@ function findProject(name) {
 
 const args = process.argv.slice(2);
 if (args.includes('-h') || args.includes('--help')) {
-  console.log(USAGE);
+  writeSync(1, `${USAGE}\n`);
   process.exit(0);
 }
 if (args.length === 0) usageError('Which project?');
@@ -126,8 +127,13 @@ const selected = Object.entries(config.parts).filter(([key]) => !requested || ke
 // 2. Terminal helpers
 // ---------------------------------------------------------------------------------------------
 
-// Colour is used in a real terminal, or when FORCE_COLOR is set; NO_COLOR always turns it off.
-const useColor = (process.stdout.isTTY || process.env.FORCE_COLOR) && !process.env.NO_COLOR;
+// Colour is used in a real terminal unless NO_COLOR is set. FORCE_COLOR turns it on, except for
+// the values "0" and "false", which turn it off (the same rule as depscan and klartext).
+const forceColor = process.env.FORCE_COLOR;
+const useColor =
+  forceColor !== undefined
+    ? !['0', 'false'].includes(forceColor)
+    : Boolean(process.stdout.isTTY) && !process.env.NO_COLOR;
 
 // The live checklist redraws lines in place, which only works in an interactive terminal.
 // In CI or when piped, every finished step is printed as one plain line instead.
@@ -249,12 +255,18 @@ const SUMMARIES = {
   },
   // oxlint prints either a total ("Found 2 warnings and 0 errors.") or, in a pipe, only one line
   // per finding ("file:1:2: warning rule: ...").
+  // ESLint prints "✖ 5 problems (0 errors, 5 warnings)" and rows like "  3:1  warning  ...".
+  // Output that matches neither tool is not claimed to be clean: then it just says "passed".
   lint: (output) => {
     const plain = stripAnsi(output);
     const total = plain.match(/Found (\d+) warnings? and (\d+) errors?/);
     if (total) return { text: `${total[1]} warnings, ${total[2]} errors` };
-    const warnings = plain.match(/:\d+:\d+: warning /g)?.length ?? 0;
-    return { text: warnings ? `${warnings} warnings` : 'no issues' };
+    const eslint = plain.match(/(\d+) problems? \((\d+) errors?, (\d+) warnings?\)/);
+    if (eslint) return { text: `${eslint[3]} warnings, ${eslint[2]} errors` };
+    const warnings =
+      (plain.match(/:\d+:\d+: warning /g)?.length ?? 0) + (plain.match(/^\s+\d+:\d+\s+warning\s/gm)?.length ?? 0);
+    if (warnings) return { text: `${warnings} warnings` };
+    return { text: plain.trim() === '' ? 'no issues' : 'passed' };
   },
   // The script's own first line is the message, e.g. "65 messages in sync (en, de)".
   firstLine: (output) => ({ text: stripAnsi(output).trim().split('\n')[0] }),
@@ -341,7 +353,10 @@ function run(folder, step) {
     child.stdout.on('data', (chunk) => (output += chunk));
     child.stderr.on('data', (chunk) => (output += chunk));
     child.on('error', (error) => resolve({ ok: false, output: String(error) }));
-    child.on('close', (code) => resolve({ ok: (step.okCodes ?? [0]).includes(code), output }));
+    // A step killed by the timeout closes with code null and the signal that stopped it.
+    child.on('close', (code, signal) =>
+      resolve({ ok: (step.okCodes ?? [0]).includes(code), output, timedOut: code === null && signal !== null }),
+    );
   });
 }
 
@@ -362,7 +377,7 @@ async function runPart(part) {
   for (const [index, step] of part.steps.entries()) {
     step.status = 'running';
     step.start = Date.now();
-    const { ok, output } = await run(part.folder, step);
+    const { ok, output, timedOut } = await run(part.folder, step);
     step.seconds = (Date.now() - step.start) / 1000;
     step.time = `${step.seconds.toFixed(1)}s`;
     step.previous = history[part.key]?.[step.name];
@@ -371,6 +386,15 @@ async function runPart(part) {
     if (ok) {
       step.status = 'done';
       step.result = step.summary ? SUMMARIES[step.summary](output) : { text: step.text };
+      logFinishedStep(part, step);
+      continue;
+    }
+
+    // The dependency report is a warning, never a reason to block the commit: if it could not
+    // run (offline, timeout), it is shown in yellow like any other "could not check".
+    if (step.summary === 'outdated') {
+      step.status = 'done';
+      step.result = { text: timedOut ? 'could not check (timeout)' : 'could not check', unknown: true };
       logFinishedStep(part, step);
       continue;
     }
@@ -487,9 +511,35 @@ function renderLines() {
  * Redraws the checklist in place: move the cursor up over the previous drawing, then overwrite
  * every line. The number of lines never changes, which keeps this simple.
  */
+/**
+ * Cuts a line to `columns` visible characters; colour codes take no room and are kept.
+ * A line that wrapped would take two rows, and moving the cursor up by the number of lines
+ * would then leave old copies of the checklist behind.
+ */
+function fitWidth(line, columns) {
+  if (stripAnsi(line).length < columns) return line;
+  let out = '';
+  let visible = 0;
+  for (let i = 0; i < line.length; ) {
+    const code = /^\x1b\[[0-9;]*[A-Za-z]/.exec(line.slice(i));
+    if (code) {
+      out += code[0];
+      i += code[0].length;
+      continue;
+    }
+    const char = String.fromCodePoint(line.codePointAt(i));
+    if (visible + 1 >= columns) break; // keep the last column free, some terminals wrap there
+    out += char;
+    visible++;
+    i += char.length;
+  }
+  return `${out}\x1b[0m`;
+}
+
 let drawnLines = 0;
 function draw() {
-  const lines = renderLines();
+  const columns = process.stdout.columns || 80;
+  const lines = renderLines().map((line) => fitWidth(line, columns));
   if (drawnLines > 0) {
     process.stdout.write(`\x1b[${drawnLines}A`);
   }
@@ -596,4 +646,5 @@ if (failures.length === 0) {
   console.log(`  Fix it and run "precommit ${args.join(' ')}" again.`);
 }
 console.log('');
-process.exit(failures.length === 0 ? 0 : 1);
+// exitCode instead of exit(): the output above may still be on its way through a pipe.
+process.exitCode = failures.length === 0 ? 0 : 1;
