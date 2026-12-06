@@ -1,6 +1,8 @@
 # precommit
 
-Runs the pre-commit checks of any project and shows them as a live checklist. Parts of a project run in parallel, the steps of one part one after another. Requires Node.js 18+ and has no dependencies.
+Runs a project's checks before a commit and shows them as a live checklist. Parts of a project (for example frontend and backend) run in parallel, the steps within a part one after another.
+
+Node.js 18 or newer, no dependencies.
 
 ## Install
 
@@ -12,45 +14,73 @@ npm link
 ## Usage
 
 ```sh
-precommit ladekostenrechner  # a project in ~/projects, from any directory
-precommit .                  # the project in the current folder (any path works)
-precommit lern-maus web      # only one part
-precommit --help             # list of projects
+precommit my-shop        # project ~/projects/my-shop, from any directory
+precommit .              # project in the current folder (any path works)
+precommit my-shop api    # only the part "api"
+precommit --help         # lists the projects it can find
 ```
 
-Case and dashes in the project name don't matter (`lernmaus` works too). Names are looked up next to the `utils` folder (`~/projects/<name>`) first; set `PRECOMMIT_ROOT` to use another folder.
+Project names ignore case and dashes, so `myshop` finds `my-shop`. Names are looked up next to the `utils` folder, so in `~/projects/`. Set `PRECOMMIT_ROOT` to search somewhere else.
+
+Exit codes: `0` everything passed, `1` a step failed, `2` unknown project, bad argument or nothing to check.
 
 ## What gets checked
 
-| Project                  | Checks                                                                                            |
-| ------------------------ | ------------------------------------------------------------------------------------------------- |
-| With `package.json`      | The scripts that exist: `format:check`, `lint`, `typecheck`, `test:ci` or `test`, `build`. Taken from the root, or from sub folders if the root has none. Outdated dependencies as a warning. |
-| Without any `package.json` | Syntax of all JavaScript files, validity of all JSON files and web manifests                    |
-| With a file in `projects/` | Exactly what the file says (`lern-maus`, `tierheim`)                                            |
+precommit works without any setup. It looks at the project and picks the checks:
 
-Detected checks never run `format`. A `build` script writes its usual output.
+| The project has | Checks |
+| --- | --- |
+| A `package.json` | Whichever of these scripts exist: `format:check`, `lint`, `typecheck`, `test:ci` (or `test`), `build`. If the root has no `package.json`, each subfolder with one becomes a part. Outdated dependencies are shown as a warning. |
+| No `package.json` | Syntax of every JavaScript file, and that every JSON file and web manifest parses |
+| A config file in `projects/` | Exactly the steps listed there (see below) |
 
-The step durations of the last passing run are stored in `~/.cache/precommit`; nothing is added to the project.
+Detected checks never run `format`, so files are not changed behind your back. A `build` script writes its output as usual.
 
-Exit codes: `0` all passed, `1` a step failed, `2` bad argument or nothing to check.
+The durations of the last passing run are kept in `~/.cache/precommit` to show progress. Nothing is written into the project.
 
-## Customize a project
+## Custom steps for a project
 
-Only needed when the detected checks don't fit. Create `projects/<folder name>.mjs`; `projects/lern-maus.mjs` is a complete example. It exports:
+Only needed when the detected checks don't fit, for example to run end-to-end tests or a translation check. Create `projects/<folder name>.mjs`:
 
-- `parts`: `{ <part>: { folder, steps } }`, with `folder` relative to the project
-- `logo`: `{ title, left, right }`: 4 title rows and two animals with 8 rows each
-- `heldBack` (optional): `{ <package>: reason }` for updates that are not wanted yet
+```js
+// projects/my-shop.mjs
+export default {
+  parts: {
+    web: {
+      folder: 'web',
+      steps: [
+        { name: 'Lint', script: 'lint', summary: 'lint' },
+        { name: 'Tests', script: 'test:ci', summary: 'tests' },
+        { name: 'Build', script: 'build', text: 'production build' },
+      ],
+    },
+    api: {
+      folder: 'api',
+      steps: [
+        { name: 'Type check', script: 'typecheck', text: 'no type errors' },
+        { name: 'E2E tests', script: 'test:e2e', summary: 'tests', env: { DATABASE_URL: 'postgres://localhost/test' } },
+      ],
+    },
+  },
+  // Optional: updates you are deliberately not doing yet, shown instead of a warning.
+  heldBack: { typescript: 'waiting for framework support of 6.x' },
+};
+```
 
-Step fields:
+| Field of a part | Meaning |
+| --- | --- |
+| `folder` | Folder of the part, relative to the project |
+| `steps` | List of steps, run in order |
 
-| Field     | Meaning                                                                             |
-| --------- | ----------------------------------------------------------------------------------- |
-| `name`    | Label in the checklist                                                              |
-| `script`  | npm script run in the part's folder                                                 |
-| `command` | Program to run instead of npm, with `args` as its arguments                         |
-| `args`    | Extra arguments for the script, or the whole npm command when there is no script    |
-| `env`     | Extra environment variables, only used when not set already                         |
-| `okCodes` | Exit codes that count as success (default: `0`)                                     |
-| `summary` | How the output becomes the result text: `format`, `lint`, `tests`, `outdated`, `firstLine` |
-| `text`    | Fixed result text, used instead of `summary`                                        |
+| Field of a step | Meaning |
+| --- | --- |
+| `name` | Label in the checklist |
+| `script` | npm script to run in the part's folder |
+| `command` | Program to run instead of npm, with `args` as its arguments |
+| `args` | Extra arguments for the script, or the whole npm command when there is no `script` |
+| `env` | Extra environment variables, used only if not already set |
+| `okCodes` | Exit codes that count as success (default `[0]`) |
+| `summary` | How the output is turned into the result line: `format`, `lint`, `tests`, `outdated` or `firstLine` |
+| `text` | Fixed result line, used instead of `summary` |
+
+A config can also export a `logo` that is printed above the checklist: `{ title, left, right }`, with 4 rows of title text and two pictures of 8 rows each. The files in `projects/` show how it looks.

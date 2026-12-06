@@ -5,7 +5,7 @@ Tools I use across all projects. Each folder is self-contained: no shared code, 
 | Tool | What it does | Run it with |
 | --- | --- | --- |
 | [depscan](depscan/) | Checks npm projects for known vulnerabilities, using only `package-lock.json` | `depscan ~/projects` |
-| [precommit](precommit/) | Runs a project's pre-commit checks as a live checklist | `precommit lern-maus` |
+| [precommit](precommit/) | Runs a project's pre-commit checks as a live checklist | `precommit my-shop` |
 | [ai-tells](ai-tells/) | Claude Code skill that keeps written text free of typical AI phrasing, in English and German | `/ai-tells README.md` in Claude Code |
 
 Details and all options are in each tool's own README.
@@ -32,10 +32,10 @@ depscan                          # current project
 depscan ~/projects --min-severity high
 
 precommit .                      # project in the current folder
-precommit lern-maus web          # one part only
+precommit my-shop api            # one part only
 
-node ai-tells/scripts/scan.mjs text.md   # AI-tells scanner without Claude
-pbpaste | node ai-tells/scripts/scan.mjs -
+node ai-tells/scripts/scan.mjs text.md          # AI-tells scanner without Claude
+git diff | node ai-tells/scripts/scan.mjs --diff -
 ```
 
 ## Adding a tool
@@ -49,5 +49,6 @@ Tools must work on any project without registering it first. Per-project setting
 ## Tests
 
 ```sh
-cd depscan && npm test
+(cd depscan && npm test)
+node --test ai-tells/scripts/*.test.mjs
 ```

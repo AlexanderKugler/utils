@@ -31,7 +31,7 @@ depscan --json > audit.json     # JSON output
 depscan --out report.md         # also write a Markdown report
 ```
 
-If a directory has no `package-lock.json`, depscan looks for projects in its subfolders (3 levels by default). `node_modules` and hidden folders are skipped. With several folders, project names start with the folder (`kunde-a/api`, `kunde-b/api`).
+If a directory has no `package-lock.json`, depscan looks for projects in its subfolders (3 levels by default). `node_modules` and hidden folders are skipped. With several folders, project names start with the folder (`client-a/api`, `client-b/api`).
 
 Example output:
 

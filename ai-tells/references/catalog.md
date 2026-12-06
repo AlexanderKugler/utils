@@ -1,3 +1,5 @@
+<!-- ai-tells: ignore-file -->
+
 # Catalog of AI writing signs
 
 This is a condensed version of [Wikipedia:Signs of AI writing](https://en.wikipedia.org/wiki/Wikipedia:Signs_of_AI_writing) (CC BY-SA 4.0), as fetched in December 2026. Wikipedia-specific items (wikitext, AfC, edit summaries) are shortened and mapped to general writing where possible.
