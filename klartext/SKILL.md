@@ -1,6 +1,7 @@
 ---
 name: klartext
-description: Keeps prose free of the typical signs of AI writing (based on Wikipedia's "Signs of AI writing" field guide, plus German equivalents). Apply it whenever you write prose that a person will read, in English or German: READMEs, docs, PR descriptions, commit messages, changelogs, emails, letters, UI copy, website text, and system prompts that make an LLM write text for end users. Also use it when the user asks to check, review, "de-AI", humanize or clean up a text, or types /klartext with a file, a diff or pasted text.
+description: >-
+  Keeps prose free of the typical signs of AI writing (based on Wikipedia's "Signs of AI writing" field guide, plus German equivalents). Apply it whenever you write prose that a person will read, in English or German: READMEs, docs, PR descriptions, commit messages, changelogs, emails, letters, UI copy, website text, and system prompts that make an LLM write text for end users. Also use it when the user asks to check, review, "de-AI", humanize or clean up a text, or types /klartext with a file, a diff or pasted text.
 ---
 
 <!-- klartext: ignore-file -->
