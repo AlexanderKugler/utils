@@ -1,6 +1,6 @@
 # utils
 
-Tools I use across all projects. Each folder is self-contained: no shared code, no dependencies, Node.js 18 or newer.
+Tools I use across all projects. No dependencies, Node.js 18 or newer. Each folder stands on its own, except that `dev` uses the process detection of `ports`.
 
 | Tool | What it does | Run it with |
 | --- | --- | --- |
@@ -8,6 +8,7 @@ Tools I use across all projects. Each folder is self-contained: no shared code, 
 | [precommit](precommit/) | Runs a project's pre-commit checks as a live checklist | `precommit my-shop` |
 | [klartext](klartext/) | Claude Code skill that keeps written text free of typical AI phrasing, in English and German | `/klartext README.md` in Claude Code |
 | [ports](ports/) | Shows running dev servers (project, folder, since when, who started them) and stops them | `ports` |
+| [dev](dev/) | Starts a project's dev server on a free port and opens it in the browser; Ctrl+C stops everything | `dev my-shop` |
 
 Details and all options are in each tool's own README.
 
@@ -20,6 +21,7 @@ cd ~/projects/utils
 (cd depscan && npm link)
 (cd precommit && npm link)
 (cd ports && npm link)
+(cd dev && npm link)
 mkdir -p ~/.claude/skills && ln -s ~/projects/utils/klartext ~/.claude/skills/klartext
 ```
 
@@ -36,6 +38,12 @@ depscan ~/projects --min-severity high
 precommit .                      # project in the current folder
 precommit my-shop api            # one part only
 
+ports                            # dev servers that are running, with links
+ports stop --orphaned            # stop the ones whose terminal is gone
+
+dev my-shop                      # start a project on a free port, Ctrl+C stops it
+dev --list                       # all projects and how they start
+
 node klartext/scripts/scan.mjs text.md          # klartext scanner without Claude
 git diff | node klartext/scripts/scan.mjs --diff -
 ```
@@ -51,6 +59,5 @@ Tools must work on any project without registering it first. Per-project setting
 ## Tests
 
 ```sh
-(cd depscan && npm test)
-node --test klartext/scripts/*.test.mjs
+precommit .                      # in this folder: runs the tests of every tool
 ```

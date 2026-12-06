@@ -33,20 +33,32 @@ depscan --out report.md         # also write a Markdown report
 
 If a directory has no `package-lock.json`, depscan looks for projects in its subfolders (3 levels by default). `node_modules` and hidden folders are skipped. With several folders, project names start with the folder (`client-a/api`, `client-b/api`).
 
-Example output:
+Example output (shortened):
 
 ```
-  SEVERITY  PACKAGE      COUNT     TYPE     INSTALLED  FIX              ADVISORY
-  CRITICAL  lodash         2      direct     4.17.15   ✓ audit fix      Prototype Pollution in lodash
-  HIGH      body-parser    1    transitive   1.19.0    ▲ express@5.1.0  body-parser vulnerable to denial of service
-  LOW       minimist       1    transitive    0.0.8    ✗ no fix         Prototype Pollution in minimist
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ my-shop                                                 1 critical, 1 high, 1 low ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+
+  SEVERITY  PACKAGE      COUNT     TYPE      AFFECTED   FIX              ADVISORY
+  ─────────────────────────────────────────────────────────────────────────────────────
+  CRITICAL  lodash         2      direct     <=4.17.20  ✓ audit fix      Prototype Pollution in …
+            https://github.com/advisories/GHSA-jf85-cpcp-j695
+  HIGH      body-parser    1    transitive   <1.20.3    ▲ express@5.1.0  body-parser vulnerable …
+            https://github.com/advisories/GHSA-qwcr-r2fm-qrc7
+  LOW       minimist       1    transitive   <0.2.4     ✗ no fix         Prototype Pollution in …
+            https://github.com/advisories/GHSA-xvch-5gv4-984h
+
+  Also affected  express (via body-parser)
 
   Fix            npm audit fix          1 package
-                 express@5.1.0 (major)  1 package
+                 express@5.1.0 (major)  2 packages
                  no fix yet             1 package   minimist
 
   Scanned 842 packages.
 ```
+
+`AFFECTED` shows the installed versions, or the affected range when npm doesn't report them. `▲` means the fix needs a major update.
 
 The fixes are npm's prediction. If `npm audit fix` doesn't change anything, run `npm update` first: some packages (Angular, for example) can only be updated together.
 

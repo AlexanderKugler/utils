@@ -27,7 +27,7 @@ Example:
 ```
   URL                     PROJECT   WHERE                   RUNNING   STARTED BY    WHAT
   http://localhost:4200   my-shop   apps/web                3 h       VS Code       ng serve
-  http://localhost:5173   my-shop   worktree agent-a827c5   13 days   ! orphaned    vite
+  http://localhost:5173   my-shop   worktree agent-1f3c9a   13 days   ! orphaned    vite
   http://localhost:5174   blog      main checkout           12 min    Claude Code   vite
 
   3 dev servers · 1 orphaned
