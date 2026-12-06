@@ -6,7 +6,7 @@ Tools I use across all projects. Each folder is self-contained: no shared code, 
 | --- | --- | --- |
 | [depscan](depscan/) | Checks npm projects for known vulnerabilities, using only `package-lock.json` | `depscan ~/projects` |
 | [precommit](precommit/) | Runs a project's pre-commit checks as a live checklist | `precommit my-shop` |
-| [ai-tells](ai-tells/) | Claude Code skill that keeps written text free of typical AI phrasing, in English and German | `/ai-tells README.md` in Claude Code |
+| [klartext](klartext/) | Claude Code skill that keeps written text free of typical AI phrasing, in English and German | `/klartext README.md` in Claude Code |
 
 Details and all options are in each tool's own README.
 
@@ -18,12 +18,12 @@ cd ~/projects/utils
 
 (cd depscan && npm link)
 (cd precommit && npm link)
-mkdir -p ~/.claude/skills && ln -s ~/projects/utils/ai-tells ~/.claude/skills/ai-tells
+mkdir -p ~/.claude/skills && ln -s ~/projects/utils/klartext ~/.claude/skills/klartext
 ```
 
 `npm link` belongs to the active Node.js version. After `nvm use <other version>`, run it again.
 
-The skill is a symlink, so edits in this folder take effect in Claude Code right away. Claude applies it on its own when writing READMEs, commits, PR texts, letters or UI copy. `/ai-tells <file>` checks an existing text.
+The skill is a symlink, so edits in this folder take effect in Claude Code right away. Claude applies it on its own when writing READMEs, commits, PR texts, letters or UI copy. `/klartext <file>` checks an existing text.
 
 ## Quick reference
 
@@ -34,8 +34,8 @@ depscan ~/projects --min-severity high
 precommit .                      # project in the current folder
 precommit my-shop api            # one part only
 
-node ai-tells/scripts/scan.mjs text.md          # AI-tells scanner without Claude
-git diff | node ai-tells/scripts/scan.mjs --diff -
+node klartext/scripts/scan.mjs text.md          # klartext scanner without Claude
+git diff | node klartext/scripts/scan.mjs --diff -
 ```
 
 ## Adding a tool
@@ -50,5 +50,5 @@ Tools must work on any project without registering it first. Per-project setting
 
 ```sh
 (cd depscan && npm test)
-node --test ai-tells/scripts/*.test.mjs
+node --test klartext/scripts/*.test.mjs
 ```

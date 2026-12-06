@@ -90,7 +90,7 @@ test("CLI: --fail-above exits 1, first file argument is kept", () => {
 });
 
 test("files with the ignore marker are skipped", () => {
-  const r = scan("<!-- ai-tells: ignore-file -->\nIt plays a pivotal role.");
+  const r = scan("<!-- klartext: ignore-file -->\nIt plays a pivotal role.");
   assert.equal(r.ignored, true);
   assert.equal(r.hits.length, 0);
 });

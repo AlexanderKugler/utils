@@ -1,4 +1,4 @@
-<!-- ai-tells: ignore-file -->
+<!-- klartext: ignore-file -->
 
 # Prompt block for apps that generate text
 
@@ -50,12 +50,12 @@ Schreib wie eine sorgfältige Fachperson, nicht wie ein Chatbot.
 To check generated texts in tests or CI, pipe them through the scanner and fail above a threshold:
 
 ```sh
-node ~/.claude/skills/ai-tells/scripts/scan.mjs --fail-above 3 generated-letter.txt
+node ~/.claude/skills/klartext/scripts/scan.mjs --fail-above 3 generated-letter.txt
 ```
 
 Or import it in a Node test:
 
 ```js
-import { scan } from "<path to utils>/ai-tells/scripts/scan.mjs";
+import { scan } from "<path to utils>/klartext/scripts/scan.mjs";
 assert.ok(scan(letterText).score < 3);
 ```

@@ -1,4 +1,4 @@
-<!-- ai-tells: ignore-file -->
+<!-- klartext: ignore-file -->
 
 # Catalog of AI writing signs
 

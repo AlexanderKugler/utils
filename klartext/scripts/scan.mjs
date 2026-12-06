@@ -95,10 +95,10 @@ export function scanLines(lines, name) {
 }
 
 // A file that lists the tells on purpose (like this skill's own docs) opts out with this marker.
-export const IGNORE_MARKER = "ai-tells: ignore-file";
+export const IGNORE_MARKER = "klartext: ignore-file";
 
 export const scan = (text, name = "text") =>
-  /^\s*<!--\s*ai-tells: ignore-file\s*-->\s*$/m.test(text) ? { name, words: 0, score: 0, hits: [], ignored: true } : scanLines(text.split("\n").map((t, i) => ({ no: i + 1, text: t })), name);
+  /^\s*<!--\s*klartext: ignore-file\s*-->\s*$/m.test(text) ? { name, words: 0, score: 0, hits: [], ignored: true } : scanLines(text.split("\n").map((t, i) => ({ no: i + 1, text: t })), name);
 
 /** Split a unified diff into added lines per file (Markdown and text files only). */
 export function scanDiff(diff) {

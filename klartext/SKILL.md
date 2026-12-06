@@ -1,11 +1,11 @@
 ---
-name: ai-tells
-description: Keeps prose free of the typical signs of AI writing (based on Wikipedia's "Signs of AI writing" field guide, plus German equivalents). Apply it whenever you write prose that a person will read, in English or German: READMEs, docs, PR descriptions, commit messages, changelogs, emails, letters, UI copy, website text, and system prompts that make an LLM write text for end users. Also use it when the user asks to check, review, "de-AI", humanize or clean up a text, or types /ai-tells with a file, a diff or pasted text.
+name: klartext
+description: Keeps prose free of the typical signs of AI writing (based on Wikipedia's "Signs of AI writing" field guide, plus German equivalents). Apply it whenever you write prose that a person will read, in English or German: READMEs, docs, PR descriptions, commit messages, changelogs, emails, letters, UI copy, website text, and system prompts that make an LLM write text for end users. Also use it when the user asks to check, review, "de-AI", humanize or clean up a text, or types /klartext with a file, a diff or pasted text.
 ---
 
-<!-- ai-tells: ignore-file -->
+<!-- klartext: ignore-file -->
 
-# AI tells
+# klartext
 
 Language models drift toward generic, positive, agreeable prose. They swap **specific facts** for **claims about significance**. Removing the listed words alone fixes nothing. Fix the cause: say the concrete thing, or say nothing.
 
@@ -52,7 +52,7 @@ When you write prose for a person, follow these rules without mentioning the ski
 1. Get the text: a file, pasted text, or a diff.
 2. Run the scanner:
    ```bash
-   S=~/.claude/skills/ai-tells/scripts/scan.mjs
+   S=~/.claude/skills/klartext/scripts/scan.mjs
    node $S README.md docs/*.md          # files
    pbpaste | node $S -                  # pasted text
    git diff main | node $S --diff -     # only added lines in .md/.txt files of a branch

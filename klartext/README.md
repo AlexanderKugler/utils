@@ -1,4 +1,4 @@
-# ai-tells
+# klartext
 
 A Claude Code skill that keeps text free of typical AI phrasing, in English and German. It comes with a scanner that also works without Claude.
 
@@ -11,9 +11,9 @@ Claude loads the skill whenever it writes text for people: READMEs, commit messa
 To check an existing text, type in Claude Code:
 
 ```
-/ai-tells README.md
-/ai-tells               (then paste the text)
-/ai-tells check the docs changed on this branch
+/klartext README.md
+/klartext               (then paste the text)
+/klartext check the docs changed on this branch
 ```
 
 Claude runs the scanner, reads the text itself, and suggests rewrites grouped by pattern.
@@ -22,7 +22,7 @@ Claude runs the scanner, reads the text itself, and suggests rewrites grouped by
 
 ```sh
 mkdir -p ~/.claude/skills
-ln -s ~/projects/utils/ai-tells ~/.claude/skills/ai-tells
+ln -s ~/projects/utils/klartext ~/.claude/skills/klartext
 ```
 
 Because it is a symlink, changes in this folder apply in Claude Code at once.
@@ -46,12 +46,12 @@ The score is weighted hits per 100 words:
 | 3 to 6 | worth a closer look |
 | 6 and up | a cluster, rewrite |
 
-The scanner finds words and phrases. It can't judge whether a sentence says anything, so the review by Claude matters more than the score. Code blocks, inline code and URLs are skipped. A file that lists the tells on purpose can opt out with the comment `<!-- ai-tells: ignore-file -->`.
+The scanner finds words and phrases. It can't judge whether a sentence says anything, so the review by Claude matters more than the score. Code blocks, inline code and URLs are skipped. A file that lists the tells on purpose can opt out with the comment `<!-- klartext: ignore-file -->`.
 
 To use it from Node, for example in the tests of an app that generates text:
 
 ```js
-import { scan } from "../utils/ai-tells/scripts/scan.mjs";
+import { scan } from "../utils/klartext/scripts/scan.mjs";
 assert.ok(scan(generatedText).score < 3);
 ```
 
