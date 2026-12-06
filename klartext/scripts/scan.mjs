@@ -11,7 +11,7 @@
 //   --diff             input is a unified diff; only "+" lines are scanned
 //   --fail-above <n>   exit 1 if any input scores above n (for hooks and CI)
 
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 // Unicode-aware word boundaries: \b ignores umlauts and breaks after "!".
@@ -166,4 +166,12 @@ function main(argv) {
   return results.some((r) => r.score > failAbove) ? 1 : 0;
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) process.exitCode = main(process.argv.slice(2));
+// Run as a command, also through a symlink such as ~/.claude/skills/klartext.
+const isMain = () => {
+  try {
+    return realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
+  } catch {
+    return false;
+  }
+};
+if (isMain()) process.exitCode = main(process.argv.slice(2));
