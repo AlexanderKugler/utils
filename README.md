@@ -12,6 +12,18 @@ Tools I use across all projects. No dependencies, Node.js 18 or newer. Each fold
 
 Details and all options are in each tool's own README.
 
+## About
+
+Everything in this repository was created with AI. Some tools started as small experiments, others came from things I found useful in my own workflow. I built them because I found the ideas useful or simply wanted to see how they would turn out.
+
+The repository also includes a Claude Code skill, which was another thing I wanted to try out.
+
+Over time, these experiments turned into tools I actually use and decided to collect in one place.
+
+They're not meant to be a framework or a polished product. Just a growing collection of small, independent utilities that solve problems or make my everyday development a little easier.
+
+
+
 ## Setup on a new machine
 
 ```sh
