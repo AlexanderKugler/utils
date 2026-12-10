@@ -320,7 +320,7 @@ export function servers({ listeners, cwds, processes }, { root, all = false, sel
       orphaned,
     });
   }
-  return rows.sort((a, b) => (a.project ?? '￿').localeCompare(b.project ?? '￿') || a.port - b.port);
+  return rows.sort((a, b) => (a.project ?? '\uFFFF').localeCompare(b.project ?? '\uFFFF') || a.port - b.port);
 }
 
 // --- Stopping -----------------------------------------------------------------------------
