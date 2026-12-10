@@ -1,6 +1,6 @@
 # utils
 
-Tools I use across all projects. No dependencies, Node.js 18 or newer. Each folder stands on its own, except that `dev` uses the process detection of `ports`.
+Tools and scripts I use across all projects. The command line tools need Node.js 18 or newer and have no dependencies. Each folder stands on its own, except that `dev` uses the process detection of `ports`.
 
 | Tool | What it does | Run it with |
 | --- | --- | --- |
@@ -9,6 +9,7 @@ Tools I use across all projects. No dependencies, Node.js 18 or newer. Each fold
 | [klartext](klartext/) | Claude Code skill that keeps written text free of typical AI phrasing, in English and German | `/klartext README.md` in Claude Code |
 | [ports](ports/) | Shows running dev servers (project, folder, since when, who started them) and stops them | `ports` |
 | [dev](dev/) | Starts a project's dev server on a free port and opens it in the browser; Ctrl+C stops everything | `dev my-shop` |
+| [tampermonkey](tampermonkey/) | Userscripts for the browser, e.g. percentages on the Scalable Capital pages | paste into Tampermonkey |
 
 Details and all options are in each tool's own README.
 
@@ -38,6 +39,8 @@ mkdir -p ~/.claude/skills && ln -s ~/projects/utils/klartext ~/.claude/skills/kl
 ```
 
 `npm link` belongs to the active Node.js version. After `nvm use <other version>`, run it again.
+
+The userscripts in `tampermonkey/` are installed in the browser instead; see [its README](tampermonkey/README.md).
 
 The skill is a symlink, so edits in this folder take effect in Claude Code right away. Claude applies it on its own when writing READMEs, commits, PR texts, letters or UI copy. `/klartext <file>` checks an existing text.
 
