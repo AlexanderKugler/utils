@@ -9,7 +9,7 @@ Tools and scripts I use across all projects. The command line tools need Node.js
 | [klartext](klartext/) | Claude Code skill that keeps written text free of typical AI phrasing, in English and German | `/klartext README.md` in Claude Code |
 | [ports](ports/) | Shows running dev servers (project, folder, since when, who started them) and stops them | `ports` |
 | [dev](dev/) | Starts a project's dev server on a free port and opens it in the browser; Ctrl+C stops everything | `dev my-shop` |
-| [tampermonkey](tampermonkey/) | Userscripts for the browser, e.g. percentages on the Scalable Capital pages | paste into Tampermonkey |
+| [tampermonkey](tampermonkey/) | Userscripts for the browser, e.g. percentages on the Scalable Capital pages and notes on Jira tickets | paste into Tampermonkey |
 
 Details and all options are in each tool's own README.
 
