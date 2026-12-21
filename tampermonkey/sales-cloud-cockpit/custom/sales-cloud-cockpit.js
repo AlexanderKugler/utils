@@ -20,13 +20,18 @@
     const FEEDBACK_MS = 2000;
     const MAX_HISTORY = 15;
     const MAX_ENTITIES = 200;
+    const MAX_CHANGES = 200;
     const MAX_BODY_CHARS = 500000;
     const URL_POLL_MS = 500;
+    // One click on "Save" can send several requests; they share one confirmation.
+    const WRITE_CONFIRMED_MS = 5000;
     // Objects loaded shortly before a URL change still belong to the newly opened page.
     const NAVIGATION_GRACE_MS = 1500;
 
     const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
     const ENTITY_PATH = new RegExp(`/api/v\\d+/[^/]+/([A-Za-z][A-Za-z0-9]*)/(${UUID})/?$`, 'i');
+    // Same path for writes: a record, something below it, or the bare collection when creating.
+    const WRITE_PATH = new RegExp(`/api/v\\d+/[^/]+/([A-Za-z][A-Za-z0-9]*)(?:/(${UUID})(/.*)?)?/?$`, 'i');
     const UUID_ONLY = new RegExp(`^${UUID}$`, 'i');
 
     const QUOTE_TYPE = 'salesQuotes';
@@ -53,6 +58,7 @@
         { code: 'KeyI', keys: 'Alt+I', label: 'Copy object ID', action: 'copy-object-id' },
         { code: 'KeyL', keys: 'Alt+L', label: 'Copy direct link', action: 'copy-link' },
         { code: 'KeyP', keys: 'Alt+P', label: 'Find the API name of a field', action: 'find-field' },
+        { code: 'KeyX', keys: 'Alt+X', label: 'Show all field names (hold to peek)', action: 'show-field-names' },
     ];
 
     // =====================================================================
@@ -71,8 +77,10 @@
         set(key, value) {
             try {
                 localStorage.setItem(STORAGE_PREFIX + key, JSON.stringify(value));
+                return true;
             } catch {
                 // Storage full or blocked – settings just won't persist.
+                return false;
             }
         },
     };
@@ -85,12 +93,24 @@
         fabPosition: null,
         panelSize: null,
         size: DEFAULT_SIZE,
+        confirmInProd: true,
         ...storage.get('settings', {}),
     };
 
+    let settingsPersist = true;
+
+    // Another browser tab may have changed the settings. If they could not be stored,
+    // this tab knows better than the storage.
+    function refreshSettings() {
+        if (settingsPersist) {
+            Object.assign(settings, storage.get('settings', {}));
+        }
+    }
+
     function saveSettings(patch) {
+        refreshSettings();
         Object.assign(settings, patch);
-        storage.set('settings', settings);
+        settingsPersist = storage.set('settings', settings);
         emit();
     }
 
@@ -109,6 +129,8 @@
 
     const entities = new Map();
     let history = storage.get('history', []);
+    // What the user saved, created or deleted today: { kind, type, id, displayId, name, at }
+    let changes = storage.get('changes', []);
 
     const listeners = new Set();
     let emitScheduled = false;
@@ -251,7 +273,7 @@
     function linkFor(type, id) {
         const template = settings.linkTemplates[type];
         if (template) {
-            return location.origin + template.replace('{id}', id);
+            return location.origin + template.replaceAll('{id}', id);
         }
         return `${location.origin}/go/detail/${encodeURIComponent(routingKey(type))}?nodeid=${id}`;
     }
@@ -260,15 +282,28 @@
         return `${location.origin}/go/detail/${encodeURIComponent(routingKey(type))}?displayid=${encodeURIComponent(displayId)}`;
     }
 
+    // The path and the parameter with the ID. Other parameters may belong to this one record.
+    function linkTemplate(relativeUrl, id) {
+        const [main, hash = ''] = relativeUrl.split(/#(.*)/s);
+        const strip = (part) => {
+            const [path, query = ''] = part.split(/\?(.*)/s);
+            const kept = query.split('&').filter((parameter) => parameter.toLowerCase().includes(id));
+            return path + (kept.length ? `?${kept.join('&')}` : '');
+        };
+        // A hash is part of the address if it holds the ID or a route, otherwise only a position in the page.
+        const isRoute = hash.startsWith('/') || hash.toLowerCase().includes(id);
+        return (strip(main) + (isRoute ? `#${strip(hash)}` : '')).replace(new RegExp(id, 'gi'), '{id}');
+    }
+
     // Remembers how the app's own URL embeds an object ID, so generated links match the real UI.
     function learnLinkTemplate(entity) {
         const relative = location.pathname + location.search + location.hash;
-        const index = relative.toLowerCase().indexOf(entity.id);
-        if (index < 0) {
+        if (!relative.toLowerCase().includes(entity.id)) {
             return;
         }
-        const template = relative.slice(0, index) + '{id}' + relative.slice(index + entity.id.length);
+        const template = linkTemplate(relative, entity.id);
         if (settings.linkTemplates[entity.type] !== template) {
+            refreshSettings();
             saveSettings({ linkTemplates: { ...settings.linkTemplates, [entity.type]: template } });
         }
     }
@@ -328,6 +363,19 @@
         return null;
     }
 
+    // Who changed the record last and when; null if the API does not say when.
+    function lastChange(json) {
+        const data = unwrapPayload(json);
+        const admin = data.adminData && typeof data.adminData === 'object' ? data.adminData : data;
+        const date = new Date(admin.updatedOn ?? admin.changedOn ?? admin.lastChangedOn ?? NaN);
+        if (Number.isNaN(date.getTime())) {
+            return null;
+        }
+        const by = [admin.updatedByName, admin.changedByName, admin.lastChangedByName, admin.updatedBy, admin.changedBy]
+            .find((name) => typeof name === 'string' && name.trim() && !UUID_ONLY.test(name.trim()));
+        return { date, by: by ? by.trim() : null };
+    }
+
     // `touch` marks a fresh detail request; data-only updates (parsed JSON) must not change the current object.
     function upsertEntity(ref, extra = {}, { touch = true } = {}) {
         let entity = entities.get(ref.id);
@@ -344,6 +392,7 @@
             const data = unwrapPayload(extra.json);
             const displayId = data.displayId ?? data.displayID;
             entity.json = extra.json;
+            rememberLists(ref.type, Object.keys(data).filter((key) => Array.isArray(data[key])));
             entity.displayId = displayId !== undefined && displayId !== null && displayId !== '' ? String(displayId) : entity.displayId;
             entity.name = pickName(data) || entity.name;
         }
@@ -397,9 +446,11 @@
         emit();
     }
 
+    // Compared with this tab's own last entry: another browser tab may have added a newer one.
+    let lastOpened = null;
+
     function rememberInHistory(entity) {
-        const top = history[0];
-        if (top && top.id === entity.id && top.displayId === entity.displayId && top.name === entity.name) {
+        if (lastOpened?.id === entity.id && lastOpened.displayId === entity.displayId && lastOpened.name === entity.name) {
             return;
         }
         const item = {
@@ -409,9 +460,54 @@
             name: entity.name,
             at: Date.now(),
         };
-        history = [item, ...history.filter((h) => h.id !== entity.id)].slice(0, MAX_HISTORY);
+        lastOpened = item;
+        history = [item, ...storage.get('history', history).filter((h) => h.id !== entity.id)].slice(0, MAX_HISTORY);
         storage.set('history', history);
         state.historyVersion++;
+    }
+
+    function isToday(timestamp) {
+        return new Date(timestamp).toDateString() === new Date().toDateString();
+    }
+
+    // Each record is listed once per kind, with the time of the last change.
+    function rememberChange(write, record) {
+        const item = {
+            kind: write.kind,
+            type: write.type,
+            id: record.id || null,
+            displayId: record.displayId || null,
+            name: record.name || null,
+            at: Date.now(),
+        };
+        const isSame = (c) => c.id && c.id === item.id && c.kind === item.kind;
+        changes = [item, ...storage.get('changes', changes).filter((c) => isToday(c.at) && !isSame(c))].slice(0, MAX_CHANGES);
+        storage.set('changes', changes);
+        state.historyVersion++;
+        emit();
+    }
+
+    // Changes made in another browser tab. `key` is null when the whole storage was cleared.
+    function watchStorage() {
+        window.addEventListener('storage', ({ key }) => {
+            if (key === `${STORAGE_PREFIX}settings`) {
+                refreshSettings();
+                emit();
+            }
+            if (key === null || key === `${STORAGE_PREFIX}history` || key === `${STORAGE_PREFIX}changes`) {
+                history = storage.get('history', []);
+                changes = storage.get('changes', []);
+                state.historyVersion++;
+                emit();
+            }
+        });
+    }
+
+    function clearChanges() {
+        changes = [];
+        storage.set('changes', changes);
+        state.historyVersion++;
+        emit();
     }
 
     function clearHistory() {
@@ -442,25 +538,271 @@
         return { ...headers };
     }
 
+    // The save, create or delete behind a request, or null. Actions such as /<id>/submit and
+    // POST searches are left out, because the URL does not tell whether they change anything.
+    function writeOf(method, url) {
+        const kind = { PATCH: 'save', PUT: 'save', POST: 'create', DELETE: 'delete' }[method];
+        if (!kind) {
+            return null;
+        }
+        let match;
+        try {
+            match = WRITE_PATH.exec(new URL(url, location.href).pathname);
+        } catch {
+            return null;
+        }
+        if (!match) {
+            return null;
+        }
+        const [, type, id, rest] = match;
+        // Below a record, e.g. /<id>/items/<item id>, the body describes that part only.
+        const recordId = id ? id.toLowerCase() : null;
+        const below = (rest || '').split('/').filter(Boolean);
+        const partId = UUID_ONLY.test(below.at(-1) || '') ? below.pop().toLowerCase() : null;
+        const part = below.filter((segment) => !UUID_ONLY.test(segment)).join('/') || null;
+        if (kind === 'create' ? !(id ? !partId && isCollection(type, recordId, below.at(-1)) : knownTypes().includes(type)) : !id) {
+            return null;
+        }
+        return { kind, type, id: recordId, part, partId, isWhole: method === 'PUT' };
+    }
+
+    // Names of the lists in the records of a type. They outlast a record's JSON, which is dropped after a save.
+    const listNames = new Map();
+
+    function rememberLists(type, names) {
+        listNames.set(type, new Set([...(listNames.get(type) || []), ...names]));
+    }
+
+    // Tells /<id>/items from actions such as /<id>/submit.
+    function isCollection(type, recordId, part) {
+        const json = entities.get(recordId)?.json;
+        return part === 'items' || Boolean(part && (listNames.get(type)?.has(part) || (json && Array.isArray(unwrapPayload(json)[part]))));
+    }
+
+    function findById(value, id) {
+        if (!value || typeof value !== 'object') {
+            return undefined;
+        }
+        if (typeof value.id === 'string' && value.id.toLowerCase() === id) {
+            return value;
+        }
+        for (const child of Object.values(value)) {
+            const found = findById(child, id);
+            if (found) {
+                return found;
+            }
+        }
+        return undefined;
+    }
+
+    const isObject = (value) => value !== null && typeof value === 'object';
+    const isEmpty = (value) => value === null || value === undefined || value === '';
+
+    function filledFields(value) {
+        return listFields({ value }).filter((field) => !isEmpty(field.value));
+    }
+
+    // A few values that tell which entry is meant, e.g. "10, PMP-200, Pump".
+    function summarize(value) {
+        const values = filledFields(value).map((field) => String(field.value)).filter((text) => !UUID_ONLY.test(text));
+        return values.slice(0, 3).join(', ').slice(0, 80);
+    }
+
+    function diffEntries(before, after, path, isWhole, found) {
+        const kept = new Set();
+        after.forEach((item, index) => {
+            const old = isEmpty(item?.id)
+                ? before.findIndex((entry, i) => i === index && isEmpty(entry?.id))
+                : before.findIndex((entry) => entry?.id === item.id);
+            kept.add(old);
+            diffFields(before[old], item, `${path}[${index}]`, isWhole, found);
+        });
+        before.forEach((entry, index) => {
+            if (!kept.has(index)) {
+                found.push({ path: `${path}[${index}]`, before: summarize(entry), note: 'removed' });
+            }
+        });
+    }
+
+    // Compares what `after` contains, so it works for a few changed fields. If the request replaces
+    // the whole record (`isWhole`), fields missing from it are listed too.
+    function diffFields(before, after, path = '', isWhole = false, found = []) {
+        const join = (key) => (path ? `${path}.${key}` : key);
+        if (Array.isArray(after)) {
+            diffEntries(Array.isArray(before) ? before : [], after, path, isWhole, found);
+        } else if (isObject(after)) {
+            for (const [key, value] of Object.entries(after)) {
+                diffFields(before?.[key], value, join(key), isWhole, found);
+            }
+            if (isWhole && isObject(before)) {
+                for (const [key, value] of Object.entries(before)) {
+                    if (!(key in after) && filledFields(value).length) {
+                        found.push({ path: join(key), before: summarize(value), note: 'not sent' });
+                    }
+                }
+            }
+        } else if (isObject(before)) {
+            // An object or a list is cleared: name what gets lost.
+            for (const field of filledFields(before)) {
+                found.push({ path: `${path}${field.path.slice('value'.length)}`, before: field.value, after });
+            }
+        } else if (String(before ?? '') !== String(after ?? '')) {
+            found.push({ path, before, after });
+        }
+        return found;
+    }
+
+    // Everything a request sends, also empty values, because they may clear a field.
+    function sentFields(value, path = '', found = []) {
+        const entries = isObject(value) ? Object.entries(value) : [];
+        if (!entries.length) {
+            found.push({ path, after: isObject(value) ? null : value });
+        }
+        for (const [key, child] of entries) {
+            sentFields(child, Array.isArray(value) ? `${path}[${key}]` : path ? `${path}.${key}` : key, found);
+        }
+        return found;
+    }
+
+    function knownRecord(id) {
+        const json = id ? entities.get(id)?.json : null;
+        return json ? unwrapPayload(json) : null;
+    }
+
+    // The fields a request changes, or null if its body cannot be read.
+    // Without the record's JSON the old values are unknown and `before` is left out.
+    function changesOf(write, body) {
+        let sent;
+        try {
+            sent = typeof body === 'string' ? JSON.parse(body) : null;
+        } catch {
+            sent = null;
+        }
+        if (!isObject(sent) || Array.isArray(sent)) {
+            return null;
+        }
+        sent = unwrapPayload(sent);
+        const path = write.part || '';
+        if (write.kind === 'create') {
+            return sentFields(sent, path).filter((change) => !isEmpty(change.after));
+        }
+        const record = knownRecord(write.id);
+        const before = write.part ? (record && write.partId ? findById(record, write.partId) : undefined) : record;
+        if (before) {
+            return diffFields(before, sent, path, write.isWhole);
+        }
+        return Object.keys(sent).length ? sentFields(sent, path) : [];
+    }
+
+    const WRITE_VERBS = { save: 'Save', create: 'Create', delete: 'Delete' };
+    const confirmedUntil = {};
+    const openConfirmations = new Map();
+
+    // How long an answer covers further requests: saving and creating share one per kind. Deleted
+    // entries share one per record, and deleting a whole record is always asked for.
+    function graceKey({ kind, id, part }) {
+        return kind !== 'delete' ? kind : part ? `delete ${id}` : null;
+    }
+
+    // The fundamental version has no question before writes.
+    function needsConfirmation(write) {
+        if (!write || !ui.confirmWrites) {
+            return false;
+        }
+        refreshSettings();
+        return settings.environment === 'PROD' && settings.confirmInProd
+            && Date.now() >= (confirmedUntil[graceKey(write)] || 0);
+    }
+
+    // Requests of the same kind that arrive while the question is open join it and get the same answer.
+    function confirmWrite(write, body) {
+        const request = { ...write, title: describeWrite(write), changes: write.kind === 'delete' ? [] : changesOf(write, body) };
+        const open = openConfirmations.get(write.kind);
+        if (open) {
+            open.requests.push(request);
+            ui.updateWrites();
+            return open.answer;
+        }
+        const requests = [request];
+        const answer = ui.confirmWrites(requests).then((ok) => {
+            for (const key of ok ? requests.map(graceKey).filter(Boolean) : []) {
+                confirmedUntil[key] = Date.now() + WRITE_CONFIRMED_MS;
+            }
+            return ok;
+        }).finally(() => openConfirmations.delete(write.kind));
+        openConfirmations.set(write.kind, { requests, answer });
+        return answer;
+    }
+
+    function describeWrite({ kind, type, id, part, partId }) {
+        const entity = id && entities.get(id);
+        const record = entity ? entityTitle(entity) : id ? `${typeLabel(type)} ${shortId(id)}` : `New ${typeLabel(type)}`;
+        if (!part) {
+            return record;
+        }
+        const entry = kind === 'create' ? 'new entry' : partId ? summarize(findById(knownRecord(id), partId)) || shortId(partId) : '';
+        return `${part}${entry ? ` (${entry})` : ''} of ${record}`;
+    }
+
+    // For the browser's own dialog, where ours cannot be used.
+    function plainQuestion(requests) {
+        return `${WRITE_VERBS[requests[0].kind]} on PROD?\n\n${[...new Set(requests.map(({ title }) => title))].join('\n')}`;
+    }
+
+    async function readJson(readBody, type) {
+        const body = await readBody();
+        if (typeof body !== 'string') {
+            return body || null;
+        }
+        if (type && body.length > MAX_BODY_CHARS) {
+            // Too large to keep, but the names of its lists are still needed.
+            rememberLists(type, Array.from(body.matchAll(/"([\w-]+)"\s*:\s*\[/g), (match) => match[1]));
+        }
+        return body && body.length <= MAX_BODY_CHARS ? JSON.parse(body) : null;
+    }
+
+    async function recordWrite(write, readBody) {
+        const entity = write.id ? entities.get(write.id) : null;
+        if (entity && (write.kind === 'save' || write.part)) {
+            // The known JSON is outdated now. It comes back with the answer or when it is read again.
+            entity.json = null;
+            emit();
+        }
+        const json = await readJson(readBody).catch(() => null);
+        const data = unwrapPayload(json);
+        const answerId = typeof data.id === 'string' && UUID_ONLY.test(data.id) ? data.id.toLowerCase() : null;
+        const displayId = data.displayId ?? data.displayID;
+        if (write.kind === 'save' && entity && !entity.json && answerId === write.id && displayId) {
+            upsertEntity(entity, { json }, { touch: false });
+        }
+        if (write.kind === 'create' && !write.part) {
+            rememberChange(write, { id: answerId, displayId: displayId ? String(displayId) : null, name: pickName(data) });
+        } else {
+            // Adding or deleting an item of a quote is a change of the quote.
+            const kind = write.part ? 'save' : write.kind;
+            rememberChange({ ...write, kind }, entity || { id: write.id });
+        }
+    }
+
     function recordResponse(info, status, readBody) {
-        const ref = info.method === 'GET' && status >= 200 && status < 300 ? entityRefFromUrl(info.url) : null;
+        if (status < 200 || status >= 300) {
+            return;
+        }
+        const write = writeOf(info.method, info.url);
+        if (write) {
+            recordWrite(write, readBody);
+            return;
+        }
+        const ref = info.method === 'GET' ? entityRefFromUrl(info.url) : null;
         if (!ref) {
             return;
         }
         upsertEntity(ref, { url: info.url, headers: info.headers });
-        Promise.resolve()
-            .then(readBody)
-            .then((body) => {
-                if (!body) {
-                    return;
+        readJson(readBody, ref.type)
+            .then((json) => {
+                if (json) {
+                    upsertEntity(ref, { json }, { touch: false });
                 }
-                if (typeof body === 'string') {
-                    if (body.length > MAX_BODY_CHARS) {
-                        return;
-                    }
-                    body = JSON.parse(body);
-                }
-                upsertEntity(ref, { json: body }, { touch: false });
             })
             .catch(() => {});
     }
@@ -469,13 +811,33 @@
         return /json/i.test(value || '');
     }
 
+    const WRITE_CANCELLED = 'Cancelled in the Sales Cloud Cockpit';
+
     function installInterceptors() {
         const META = Symbol('scc');
         const proto = XMLHttpRequest.prototype;
-        const { open, send, setRequestHeader } = proto;
+        const { open, send, setRequestHeader, abort } = proto;
 
-        proto.open = function (method, url) {
-            this[META] = { method: String(method || 'GET').toUpperCase(), url: absoluteUrl(url), headers: {} };
+        // Page and script would otherwise share one object, and the page may change it. Copied
+        // before the page's own load handlers run.
+        function copyResponse() {
+            const info = this[META];
+            if (info && this.readyState === 4 && this.responseType === 'json' && (info.method !== 'GET' || entityRefFromUrl(info.url))) {
+                info.json = structuredClone(this.response);
+            }
+        }
+
+        proto.open = function (method, url, async) {
+            if (!this[META]) {
+                this.addEventListener('readystatechange', copyResponse);
+            }
+            this[META] = {
+                method: String(method || 'GET').toUpperCase(),
+                url: absoluteUrl(url),
+                headers: {},
+                isSync: arguments.length > 2 && !async,
+                aborted: false,
+            };
             return open.apply(this, arguments);
         };
 
@@ -486,8 +848,16 @@
             return setRequestHeader.apply(this, arguments);
         };
 
+        proto.abort = function () {
+            if (this[META]) {
+                this[META].aborted = true;
+            }
+            return abort.apply(this, arguments);
+        };
+
         proto.send = function () {
             const info = this[META];
+            const write = info && writeOf(info.method, info.url);
             if (info) {
                 this.addEventListener('loadend', () => {
                     recordResponse(info, this.status, () => {
@@ -495,13 +865,37 @@
                             return null;
                         }
                         if (this.responseType === 'json') {
-                            return this.response;
+                            return info.json;
                         }
                         return this.responseType === '' || this.responseType === 'text' ? this.responseText : null;
                     });
                 }, { once: true });
             }
-            return send.apply(this, arguments);
+            if (!needsConfirmation(write)) {
+                return send.apply(this, arguments);
+            }
+            if (info.isSync) {
+                // A synchronous request cannot wait for our dialog.
+                if (!window.confirm(plainQuestion([{ ...write, title: describeWrite(write) }]))) {
+                    throw new DOMException(WRITE_CANCELLED, 'NetworkError');
+                }
+                return send.apply(this, arguments);
+            }
+            info.aborted = false;
+            confirmWrite(write, arguments[0]).then((ok) => {
+                // The page gave up on the request or reused the object in the meantime.
+                if (this[META] !== info || info.aborted) {
+                    return;
+                }
+                if (ok) {
+                    send.apply(this, arguments);
+                } else {
+                    // For the page this is a failed request, so it stops waiting for an answer.
+                    this.dispatchEvent(new ProgressEvent('error'));
+                    this.dispatchEvent(new ProgressEvent('loadend'));
+                }
+            });
+            return undefined;
         };
 
         const nativeFetch = window.fetch;
@@ -516,13 +910,22 @@
                 url: absoluteUrl(isRequest ? input.url : String(input)),
                 headers: headersToObject(init?.headers || (isRequest ? input.headers : null)),
             };
-            const promise = nativeFetch.apply(this, arguments);
+            const write = writeOf(info.method, info.url);
+            const promise = needsConfirmation(write)
+                ? Promise.resolve(init?.body ?? (isRequest ? input.clone().text() : null))
+                    .then((body) => confirmWrite(write, body))
+                    .then((ok) => {
+                        if (!ok) {
+                            throw new TypeError(WRITE_CANCELLED);
+                        }
+                        return nativeFetch.apply(this, arguments);
+                    })
+                : nativeFetch.apply(this, arguments);
             // Attached before the caller's handlers, so the response can still be cloned.
             promise.then(
                 (response) => {
-                    const capture = info.method === 'GET'
-                        && response.ok
-                        && entityRefFromUrl(info.url)
+                    const capture = response.ok
+                        && (write || (info.method === 'GET' && entityRefFromUrl(info.url)))
                         && isJsonContentType(response.headers.get('content-type'));
                     const clone = capture ? response.clone() : null;
                     recordResponse(info, response.status, () => (clone ? clone.text() : null));
@@ -535,10 +938,14 @@
 
     // Fallback for requests issued before the interceptors were installed.
     function watchResourceTimings() {
+        const installedAt = performance.now();
         try {
             new PerformanceObserver((list) => {
                 for (const entry of list.getEntries()) {
                     if (entry.initiatorType !== 'xmlhttprequest' && entry.initiatorType !== 'fetch') {
+                        continue;
+                    }
+                    if (entry.startTime >= installedAt || entry.responseStatus >= 400) {
                         continue;
                     }
                     const ref = entityRefFromUrl(entry.name);
@@ -676,15 +1083,85 @@
         return fields;
     }
 
+    const preparedFields = new WeakMap();
+
+    // What a comparison needs from a field. A page has hundreds of texts and a record up to
+    // thousands of fields, so this is worked out once per field.
+    function prepare(field) {
+        let prepared = preparedFields.get(field);
+        if (!prepared) {
+            const { path, value } = field;
+            const raw = cleanText(value).toLowerCase();
+            prepared = {
+                raw,
+                compact: compactText(value),
+                number: typeof value === 'number' || /^-?\d+(\.\d+)?$/.test(raw) ? Number(value) : null,
+                days: daysOfIsoValue(value),
+                pathWords: new Set(path.replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase().split(/[^\p{L}\p{N}]+/u)),
+            };
+            preparedFields.set(field, prepared);
+        }
+        return prepared;
+    }
+
     // How many words of the path ("totalNetAmount.content") also occur in the text around the click.
-    function labelScore(path, words) {
-        const pathWords = new Set(path.replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase().split(/[^\p{L}\p{N}]+/u));
+    function labelScore(field, words) {
+        const { pathWords } = prepare(field);
         return words.filter((word) => word.length > 1 && pathWords.has(word)).length;
     }
 
     // Returns the fields whose value matches `text`, best match first. `label` is the text around
     // the clicked element. Without a matching value, the clicked text is taken as a field label.
     function findFields(json, text, label = '') {
+        return rankFields(listFields(unwrapPayload(json)), text, label, { byName: true })
+            .slice(0, MAX_FIELD_HITS)
+            .map(({ path, value }) => ({ path, value }));
+    }
+
+    // Names a value without anyone choosing from a list, so doubtful matches are dropped or marked.
+    // `sure` is false if another field fits just as well.
+    function nameField(fields, text, label = '') {
+        const ranked = rankFields(fields, text, label);
+        const best = ranked[0];
+        const isShort = compactText(text).length < 5;
+        if (!best || best.quality < 3 || (isShort && best.score === 0)) {
+            return null;
+        }
+        const tied = ranked.filter((field) => field.score === best.score && field.quality === best.quality);
+        if (tied.length === 1) {
+            return { path: best.path, value: best.value, sure: true };
+        }
+        // The same field in several rows of a table
+        const inAnyRow = (field) => field.path.replace(/\[\d+\]/g, '[]');
+        if (tied.every((field) => inAnyRow(field) === inAnyRow(best))) {
+            return { path: inAnyRow(best), value: best.value, sure: true };
+        }
+        return best.score > 0 ? { path: best.path, value: best.value, sure: false } : null;
+    }
+
+    // The filled fields that none of the texts shows. Each text is { text, label }.
+    function hiddenFields(fields, texts) {
+        const shown = new Set();
+        for (const { text, label } of texts) {
+            const ranked = rankFields(fields, text, label);
+            const best = ranked[0];
+            if (!best) {
+                continue;
+            }
+            if (best.quality === 1) {
+                // A text with several values, such as "Example Waterworks (1000234)"
+                const lower = text.toLowerCase();
+                ranked.filter((field) => lower.includes(cleanText(field.value).toLowerCase())).forEach((field) => shown.add(field.path));
+            } else if (compactText(text).length >= 5 || best.score > 0) {
+                ranked.filter((field) => field.score === best.score).forEach((field) => shown.add(field.path));
+            }
+        }
+        return fields.filter(({ path, value }) => value !== null && cleanText(value) !== '' && !shown.has(path));
+    }
+
+    // Quality 4 is the same text, 3 the same value in another form, 1 a part of the text,
+    // 0 only a field with that name (with `byName`).
+    function rankFields(fields, text, label, { byName = false } = {}) {
         const shown = cleanText(text);
         const compact = compactText(shown);
         if (!compact) {
@@ -697,25 +1174,25 @@
         const isYes = ['yes', 'ja', 'true'].includes(lower);
         const isNo = ['no', 'nein', 'false'].includes(lower);
 
-        function quality({ value, path }) {
+        function quality(field) {
+            const { value } = field;
             if (value === null || value === '') {
                 return 0;
             }
             if (typeof value === 'boolean') {
-                return (value ? isYes : isNo) && labelScore(path, words) ? 3 : 0;
+                return (value ? isYes : isNo) && labelScore(field, words) ? 3 : 0;
             }
-            const raw = cleanText(value).toLowerCase();
+            const { raw, compact: compactValue, number, days } = prepare(field);
             if (raw === lower) {
                 return 4;
             }
-            if (compactText(value) === compact) {
+            if (compactValue === compact) {
                 return 3;
             }
-            const number = typeof value === 'number' || /^-?\d+(\.\d+)?$/.test(raw) ? Number(value) : null;
             if (number !== null && numbers.some((n) => Number(number.toFixed(n.decimals)) === n.value)) {
                 return 3;
             }
-            if (daysOfIsoValue(value).some((day) => dates.has(day))) {
+            if (days.some((day) => dates.has(day))) {
                 return 3;
             }
             // "Example Waterworks (1000234)" shows two fields, "Example Wat…" only part of one.
@@ -723,20 +1200,23 @@
             return raw.length >= 4 && visible.length >= 4 && (lower.includes(raw) || raw.includes(visible)) ? 1 : 0;
         }
 
-        const fields = listFields(unwrapPayload(json));
-        let hits = fields.map((field) => ({ ...field, quality: quality(field) })).filter((field) => field.quality > 0);
-        if (hits.some((field) => field.quality > 1)) {
-            hits = hits.filter((field) => field.quality > 1);
+        let hits = [];
+        for (const field of fields) {
+            const found = quality(field);
+            if (found > 0) {
+                hits.push({ field, quality: found });
+            }
         }
-        if (hits.length === 0) {
+        if (hits.some((hit) => hit.quality > 1)) {
+            hits = hits.filter((hit) => hit.quality > 1);
+        }
+        if (byName && hits.length === 0) {
             const shownWords = lower.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
-            hits = fields.filter((field) => labelScore(field.path, shownWords) === shownWords.length).map((field) => ({ ...field, quality: 0 }));
+            hits = fields.filter((field) => labelScore(field, shownWords) === shownWords.length).map((field) => ({ field, quality: 0 }));
         }
         return hits
-            .map((field) => ({ ...field, score: labelScore(field.path, words) }))
-            .sort((a, b) => b.score - a.score || b.quality - a.quality || a.path.length - b.path.length)
-            .slice(0, MAX_FIELD_HITS)
-            .map(({ path, value }) => ({ path, value }));
+            .map((hit) => ({ ...hit.field, quality: hit.quality, score: labelScore(hit.field, words) }))
+            .sort((a, b) => b.score - a.score || b.quality - a.quality || a.path.length - b.path.length);
     }
 
     // =====================================================================
@@ -815,6 +1295,32 @@
             },
         },
         {
+            id: 'show-field-names',
+            group: 'Inspect',
+            field: 'All field names',
+            label: 'Show all field names on the page',
+            short: 'All field names',
+            icon: 'tag',
+            description: () => (state.current ? 'Puts the API name next to each value on the page' : NO_OBJECT),
+            isAvailable: () => Boolean(state.current),
+            run: () => {
+                ui.showFieldNames(state.current);
+            },
+        },
+        {
+            id: 'show-hidden-fields',
+            group: 'Inspect',
+            field: 'Hidden fields',
+            label: 'List filled fields that the page does not show',
+            short: 'Hidden fields',
+            icon: 'eyeOff',
+            description: () => (state.current ? 'Fields with a value that the page does not show' : NO_OBJECT),
+            isAvailable: () => Boolean(state.current),
+            run: () => {
+                ui.showHiddenFields(state.current);
+            },
+        },
+        {
             id: 'copy-display-id',
             group: 'Header',
             field: 'Display ID',
@@ -869,6 +1375,8 @@
         message: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
         code: '<polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/>',
         target: '<circle cx="12" cy="12" r="8"/><line x1="12" y1="1" x2="12" y2="7"/><line x1="12" y1="17" x2="12" y2="23"/><line x1="1" y1="12" x2="7" y2="12"/><line x1="17" y1="12" x2="23" y2="12"/>',
+        tag: '<path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/>',
+        eyeOff: '<path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/>',
         copy: '<rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
         check: '<polyline points="20 6 9 17 4 12"/>',
         alert: '<circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/>',
@@ -1168,7 +1676,9 @@
 
         /* ---------- Tools ---------- */
         /* One line per task: its name on the left, then what you can do. */
-        .task { display: grid; grid-template-columns: 72px minmax(0, 1fr); align-items: center; min-height: 42px; }
+        .task { display: grid; grid-template-columns: 72px minmax(0, 1fr); align-items: start; align-content: center; min-height: 42px; }
+        /* As high as a button, so the name stays level with the first line of tools. */
+        .task-name, .task-text { padding: 8px 0; }
         .task-name { color: var(--muted); font-size: 14px; }
         .task-tools { display: grid; grid-template-columns: 150px minmax(0, 1fr); justify-items: start; margin-left: -10px; }
         .tool {
@@ -1194,10 +1704,6 @@
         .tool:disabled { opacity: .5; cursor: default; }
         .tool.success { color: var(--ok); }
         .tool.error { color: var(--error); }
-
-        .hint { color: var(--accent); font-weight: 600; text-align: right; }
-        .success .hint { color: var(--ok); }
-        .error .hint { color: var(--error); }
 
         .jump { display: flex; align-items: center; height: 36px; border-bottom: 1px solid var(--accent); }
         .jump:focus-within { box-shadow: 0 1px 0 var(--accent); }
@@ -1229,7 +1735,10 @@
             text-align: left;
             cursor: pointer;
         }
-        .item:hover { background: var(--accent-soft); }
+        .item:hover:not(:disabled) { background: var(--accent-soft); }
+        .item:disabled { cursor: default; }
+        .item:disabled .item-ref { color: var(--ink); }
+        .list-modes { margin-bottom: 8px; }
         .item span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
         .item-ref { color: var(--accent); font-weight: 600; }
         .list-end { margin: 6px 0 0 -10px; }
@@ -1349,11 +1858,28 @@
             transform: translateX(-50%);
             pointer-events: none;
         }
+        .pick-banner.with-choices { display: flex; align-items: center; gap: 12px; padding: 6px 16px 6px 6px; pointer-events: auto; white-space: nowrap; }
+        .banner-choices { display: flex; gap: 4px; }
+        .banner-choice {
+            min-height: 32px;
+            padding: 0 10px;
+            border: none;
+            border-radius: var(--radius);
+            background: transparent;
+            color: #fff;
+            font-size: 14px;
+            font-weight: 600;
+            cursor: pointer;
+        }
+        .banner-choice:hover { background: var(--accent-hover); }
+        .banner-choice[aria-pressed="true"] { background: #fff; color: var(--accent); }
+        .banner-choice:focus-visible { outline-color: #fff; outline-offset: -3px; }
         .pick-result {
             position: fixed;
             z-index: 2147483647;
             width: min(440px, calc(100vw - 24px));
-            padding: 10px 16px 12px;
+            padding: 8px 16px;
+            overflow: hidden;
             border: 1px solid var(--line);
             border-radius: var(--radius);
             background: var(--bg);
@@ -1362,31 +1888,90 @@
             line-height: 20px;
             box-shadow: 0 12px 32px -8px rgba(29, 45, 62, .3);
         }
-        .pick-head { display: flex; align-items: center; gap: 4px; margin-right: -8px; }
+        .pick-head { display: flex; align-items: center; margin-right: -8px; }
         .pick-head .icon-btn { color: var(--muted); }
         .pick-head .icon-btn:hover { background: var(--hover); color: var(--ink); }
         .pick-head .icon-btn:focus-visible { outline-color: var(--accent); }
         .pick-text { flex: 1; min-width: 0; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-        .pick-hits { max-height: 232px; margin: 0 -10px; overflow-y: auto; scrollbar-width: thin; }
-        .pick-hit {
+        .pick-hits { max-height: 232px; margin: 4px -10px 0; padding: 0 10px; overflow-y: auto; scrollbar-width: thin; }
+
+        /* ---------- A field: name, value, copy ---------- */
+        .field-row {
             display: grid;
-            grid-template-columns: minmax(0, 1fr) 52px;
+            grid-template-columns: minmax(0, 1fr) fit-content(55%) auto;
             align-items: center;
-            gap: 0 12px;
-            width: 100%;
-            padding: 7px 10px;
+            gap: 12px;
+            width: calc(100% + 20px);
+            min-height: 36px;
+            margin: 0 -10px;
+            padding: 6px 10px;
             border: none;
             border-radius: var(--radius);
             background: transparent;
             color: inherit;
+            font-size: 14px;
+            line-height: 20px;
             text-align: left;
-            cursor: pointer;
+            cursor: copy;
         }
-        .pick-hit:hover { background: var(--hover); }
-        .pick-hit:focus-visible { outline-offset: -2px; }
-        .pick-hit .hint { grid-column: 2; grid-row: 1 / 3; }
-        .pick-path { font-weight: 600; overflow-wrap: anywhere; }
-        .pick-value { color: var(--muted); font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .field-row:hover { background: var(--accent-soft); }
+        .field-row:focus-visible { outline-offset: -2px; }
+        .field-path { color: var(--accent); font-weight: 600; overflow-wrap: anywhere; }
+        .field-value { color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .field-mark { color: var(--accent); }
+        .field-row.success .field-mark { color: var(--ok); }
+        .field-row.error .field-mark { color: var(--error); }
+        .field-list { flex: 1; min-height: 0; padding: 0 10px; margin: 0 -10px; overflow-y: auto; scrollbar-width: thin; }
+
+        /* ---------- API names on the page ---------- */
+        .xray-tag {
+            position: fixed;
+            z-index: 2147483647;
+            padding: 0 5px;
+            border: 1px solid var(--accent);
+            border-radius: 4px;
+            background: var(--accent);
+            color: #fff;
+            font-size: 14px;
+            line-height: 18px;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            cursor: copy;
+        }
+        .xray-tag:hover { background: var(--accent-hover); }
+        .xray-tag.unsure { background: var(--bg); color: var(--accent); }
+        .xray-tag.unsure:hover { background: var(--accent-soft); }
+        .xray-tag.success, .xray-tag.success:hover { border-color: var(--ok); background: var(--ok); color: #fff; }
+        .xray-tag.error, .xray-tag.error:hover { border-color: var(--error); background: var(--error); color: #fff; }
+
+        /* ---------- Question before a write on PROD ---------- */
+        .confirm {
+            width: min(520px, calc(100vw - 24px));
+            padding: 20px;
+            border: 1px solid var(--line);
+            border-radius: var(--radius);
+            background: var(--bg);
+            color: var(--ink);
+            font-size: 14px;
+            line-height: 20px;
+            box-shadow: 0 12px 32px -8px rgba(29, 45, 62, .3);
+        }
+        .confirm::backdrop { background: rgba(29, 45, 62, .4); }
+        .confirm h3 { margin-bottom: 8px; font-size: 14px; font-weight: 600; }
+        .confirm p { overflow-wrap: anywhere; }
+        .confirm-list { max-height: min(320px, 50vh); overflow-y: auto; scrollbar-width: thin; }
+        .changes { margin: 8px 0; }
+        .change { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 12px; padding: 6px 0; border-top: 1px solid var(--line); }
+        .change .field-path { color: var(--ink); }
+        .change-values { overflow-wrap: anywhere; }
+        .change-before { color: var(--muted); }
+        .change-after { font-weight: 600; }
+        .confirm-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
+        .btn.primary { background: var(--accent); color: #fff; }
+        .btn.primary:hover { background: var(--accent-hover); }
+        .btn.danger { border-color: var(--error); background: var(--error); }
+        .btn.danger:hover { background: #8a0606; }
 
         /* ---------- Toast ---------- */
         .toast {
@@ -1449,7 +2034,12 @@
     const ui = {
         showJson: () => {},
         pickField: () => {},
+        showFieldNames: () => {},
+        showHiddenFields: () => {},
         toast: () => {},
+        // Until the cockpit is on the page, nobody could answer.
+        confirmWrites: () => Promise.resolve(true),
+        updateWrites: () => {},
     };
 
     function emptyState(text, action = null) {
@@ -1585,6 +2175,20 @@
         return task;
     }
 
+    function createChangedRow() {
+        const text = el('span', { class: 'task-text' });
+        const row = el('div', { class: 'task' }, [el('span', { class: 'task-name', textContent: 'Changed' }), text]);
+        subscribe(() => {
+            const change = state.current?.json ? lastChange(state.current.json) : null;
+            row.hidden = !change;
+            if (change) {
+                const when = change.date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+                text.textContent = change.by ? `${when} by ${change.by}` : when;
+            }
+        });
+        return row;
+    }
+
     function createToolsView() {
         const inGroup = (group) => actions.filter((a) => a.group === group);
         const noRecord = emptyState('Open a quote, account or any other record. Its IDs and links then appear here, ready to copy.');
@@ -1620,6 +2224,7 @@
 
         return el('div', {}, [
             noRecord,
+            createChangedRow(),
             createTask('Quote ID', actions.filter((a) => a.id === 'copy-quote-id')),
             createTask('Copy', inGroup('Copy')),
             createTask('Inspect', inGroup('Inspect')),
@@ -1635,39 +2240,69 @@
         ]);
     }
 
+    const CHANGE_VERBS = { save: 'Saved', create: 'Created', delete: 'Deleted' };
+
     function createHistoryView(isVisible) {
         const list = el('div');
-        const clear = el('button', { type: 'button', class: 'tool list-end', textContent: 'Clear history', onclick: clearHistory });
+        const clear = el('button', { type: 'button', class: 'tool list-end', onclick: () => (mode === 'opened' ? clearHistory() : clearChanges()) });
+        const modes = { opened: 'Opened', changed: 'Changed today' };
+        const modeButtons = Object.entries(modes).map(([name, label]) => el('button', {
+            type: 'button',
+            class: 'tool',
+            textContent: label,
+            onclick: () => {
+                mode = name;
+                render();
+            },
+        }));
+        let mode = 'opened';
         let renderedVersion = '';
 
+        function createItem(item, meta) {
+            const link = item.id && item.kind !== 'delete' ? linkFor(item.type, item.id) : null;
+            return el('button', {
+                type: 'button',
+                class: 'item',
+                disabled: !link,
+                title: link ? `Open ${link}` : null,
+                onclick: () => location.assign(link),
+            }, [
+                el('span', { class: 'item-ref', textContent: item.id || item.displayId ? entityRef(item) : typeLabel(item.type) }),
+                el('span', { class: 'item-name', textContent: item.name || '' }),
+                el('span', { class: 'meta', textContent: meta }),
+            ]);
+        }
+
+        function openedItems() {
+            // The open record is in the header already.
+            return history.filter((item) => item.id !== state.current?.id).map((item) => createItem(item, timeAgo(item.at)));
+        }
+
+        function changedItems() {
+            return changes.filter((item) => isToday(item.at)).map((item) => {
+                const time = new Date(item.at).toLocaleTimeString(undefined, { timeStyle: 'short' });
+                return createItem(item, `${CHANGE_VERBS[item.kind]} ${time}`);
+            });
+        }
+
         function render() {
-            const version = `${state.historyVersion}|${state.current?.id}`;
+            const version = `${mode}|${state.historyVersion}|${state.current?.id}`;
             if (!isVisible() || renderedVersion === version) {
                 return;
             }
             renderedVersion = version;
-            // The open record is in the header already.
-            const others = history.filter((item) => item.id !== state.current?.id);
-            clear.hidden = history.length === 0;
-            if (others.length === 0) {
-                list.replaceChildren(emptyState(`The last ${MAX_HISTORY} records you open are listed here, so you can get back to them.`));
-                return;
-            }
-            list.replaceChildren(...others.map((item) => el('button', {
-                type: 'button',
-                class: 'item',
-                title: `Open ${linkFor(item.type, item.id)}`,
-                onclick: () => location.assign(linkFor(item.type, item.id)),
-            }, [
-                el('span', { class: 'item-ref', textContent: entityRef(item) }),
-                el('span', { class: 'item-name', textContent: item.name || '' }),
-                el('span', { class: 'meta', textContent: timeAgo(item.at) }),
-            ])));
+            modeButtons.forEach((button, index) => button.setAttribute('aria-pressed', String(Object.keys(modes)[index] === mode)));
+            const items = mode === 'opened' ? openedItems() : changedItems();
+            clear.textContent = mode === 'opened' ? 'Clear history' : 'Clear list';
+            clear.hidden = mode === 'opened' ? history.length === 0 : items.length === 0;
+            list.replaceChildren(...(items.length ? items : [emptyState(mode === 'opened'
+                ? `The last ${MAX_HISTORY} records you open are listed here, so you can get back to them.`
+                : 'Records you save, create or delete today are listed here.')]));
         }
 
         subscribe(render);
         return {
-            node: el('div', {}, [list, clear]),
+            node: el('div', {}, [el('div', { class: 'choices list-modes', role: 'group', 'aria-label': 'List' }, modeButtons), list, clear]),
             render: () => {
                 // Refresh relative times whenever the view is shown.
                 renderedVersion = '';
@@ -1721,7 +2356,9 @@
             });
         });
 
-        const toolToggles = actions.map((action) => checkField(action.field, isActionEnabled(action), (on) => {
+        const confirmToggle = checkField('Ask before saving or deleting', settings.confirmInProd, (on) => saveSettings({ confirmInProd: on }));
+
+        const toolFields = actions.map((action) => checkField(action.field, isActionEnabled(action), (on) => {
             const disabled = new Set(settings.disabledActions);
             if (on) {
                 disabled.delete(action.id);
@@ -1729,12 +2366,23 @@
                 disabled.add(action.id);
             }
             saveSettings({ disabledActions: [...disabled] });
-        }, action.label).node);
+        }, action.label));
+        subscribe(() => {
+            confirmToggle.input.checked = settings.confirmInProd;
+            toolFields.forEach((field, index) => {
+                field.input.checked = isActionEnabled(actions[index]);
+            });
+        });
 
-        const routingInput = el('textarea', {
-            spellcheck: false,
-            value: JSON.stringify(settings.routingKeys, null, 2),
-            'aria-label': 'Routing keys (JSON)',
+        const routingInput = el('textarea', { spellcheck: false, 'aria-label': 'Routing keys (JSON)' });
+        let shownRouting = '';
+        subscribe(() => {
+            const text = JSON.stringify(settings.routingKeys, null, 2);
+            // Leaves alone what the user is typing.
+            if (text !== shownRouting && routingInput.value === shownRouting) {
+                routingInput.value = text;
+                shownRouting = text;
+            }
         });
         const routingMessage = el('div', { class: 'message', role: 'status' });
         const saveRouting = () => {
@@ -1745,6 +2393,7 @@
                     throw new Error('Expected an object like {"salesQuotes": "quote"}');
                 }
                 saveSettings({ routingKeys: parsed });
+                shownRouting = routingInput.value;
                 routingMessage.className = 'message ok';
                 routingMessage.textContent = 'Saved.';
             } catch (err) {
@@ -1789,7 +2438,8 @@
                 el('div', { class: 'choices' }, envButtons),
             ]),
             settingSection('Size', [el('div', { class: 'choices' }, sizeButtons)]),
-            settingSection('Copy and tools', [el('div', { class: 'checks' }, toolToggles)], true),
+            settingSection('On PROD', [confirmToggle.node], true),
+            settingSection('Copy and tools', [el('div', { class: 'checks' }, toolFields.map((field) => field.node))], true),
             resetSection,
             settingSection('Direct links', [
                 el('details', { class: 'links' }, [
@@ -2105,28 +2755,440 @@
         };
     }
 
+    const MAX_TEXT = 200;
+
+    function textOf(node) {
+        if (node.matches('input[type="password"]')) {
+            return '';
+        }
+        if (node.matches('select')) {
+            return cleanText(node.selectedOptions[0]?.textContent);
+        }
+        return cleanText(node.matches('input, textarea') ? node.value : node.innerText ?? node.textContent);
+    }
+
+    const parentOf = (node) => node.parentElement || node.getRootNode().host || null;
+
+    function labelOf(node) {
+        const parts = [node.getAttribute('aria-label'), node.getAttribute('name'), ...[...(node.labels || [])].map((l) => l.textContent)];
+        for (let step = 0, parent = parentOf(node); parent && step < 4; step++, parent = parentOf(parent)) {
+            const text = cleanText(parent.innerText);
+            if (text.length > MAX_TEXT) {
+                break;
+            }
+            parts.push(parent.getAttribute('aria-label'), text);
+        }
+        // In a table the label is the column heading.
+        const cell = node.closest('td');
+        parts.push(cell?.closest('table')?.tHead?.rows[0]?.cells[cell.cellIndex]?.textContent);
+        return parts.filter(Boolean).join(' ');
+    }
+
+    function rawText(value) {
+        return value === null || value === undefined ? 'null' : value === '' ? 'empty' : String(value);
+    }
+
+    // API name on the left, value on the right; a click copies the name.
+    function createFieldRow({ path, value }) {
+        const mark = el('span', { class: 'field-mark' }, [icon('copy', 16)]);
+        const row = el('button', { type: 'button', class: 'field-row', title: `Copy ${path}` }, [
+            el('span', { class: 'field-path', textContent: path }),
+            el('span', { class: 'field-value', textContent: rawText(value), title: rawText(value) }),
+            mark,
+        ]);
+        const feedback = withFeedback(row, () => mark.replaceChildren(icon('copy', 16)));
+        row.addEventListener('click', async () => {
+            const ok = await copyText(path);
+            feedback.show(ok, () => mark.replaceChildren(icon(ok ? 'check' : 'alert', 16)));
+        });
+        return row;
+    }
+
+    function hasOwnText(node) {
+        return node.matches('input, select, textarea')
+            || [...node.childNodes].some((child) => child.nodeType === Node.TEXT_NODE && child.data.trim());
+    }
+
+    // Everything the page shows as text, also what has to be scrolled to.
+    function* shownTexts(root, host) {
+        for (const node of root.querySelectorAll('*')) {
+            if (node === host || node.matches('script, style, option')) {
+                continue;
+            }
+            if (node.shadowRoot) {
+                yield* shownTexts(node.shadowRoot, host);
+            }
+            if (hasOwnText(node) && (node.checkVisibility?.({ visibilityProperty: true }) ?? node.getClientRects().length > 0)) {
+                const text = textOf(node);
+                if (text && text.length <= 2000) {
+                    yield { text, label: labelOf(node) };
+                }
+            }
+        }
+    }
+
+    function createHiddenFieldsView(host, onBack) {
+        const list = el('div', { class: 'field-list' });
+        const counter = el('span', { class: 'json-counter' });
+        const search = el('input', { type: 'search', placeholder: 'Search hidden fields…', spellcheck: false, 'aria-label': 'Search hidden fields', oninput: () => render() });
+        // null while loading and after an error
+        let hidden = null;
+        let loadId = 0;
+
+        function render() {
+            if (!hidden) {
+                return;
+            }
+            const query = search.value.trim().toLowerCase();
+            const hits = hidden.filter(({ path, value }) => !query || `${path} ${rawText(value)}`.toLowerCase().includes(query));
+            counter.textContent = query ? `${hits.length} / ${hidden.length}` : String(hidden.length);
+            list.replaceChildren(...(hits.length
+                ? hits.map(createFieldRow)
+                : [emptyState(query ? 'No matches' : 'The page shows every filled field.')]));
+        }
+
+        async function load(entity) {
+            const id = ++loadId;
+            hidden = null;
+            search.value = '';
+            counter.textContent = '';
+            list.replaceChildren(emptyState('Loading…'));
+            try {
+                const json = await loadEntityJson(entity);
+                if (id === loadId) {
+                    hidden = hiddenFields(listFields(unwrapPayload(json)), [...shownTexts(document, host)]);
+                    render();
+                }
+            } catch (err) {
+                if (id === loadId) {
+                    list.replaceChildren(el('p', { class: 'message', textContent: `The JSON could not be loaded. ${err.message}` }));
+                }
+            }
+        }
+
+        return {
+            node: el('div', { class: 'json-view' }, [
+                el('div', { class: 'json-bar' }, [
+                    el('button', { type: 'button', class: 'tool json-back', title: 'Back to tools', 'aria-label': 'Back to tools', onclick: onBack }, [icon('arrowLeft', 18)]),
+                    searchField(search),
+                    counter,
+                ]),
+                list,
+            ]),
+            load,
+        };
+    }
+
+    // While active, every value on the page that belongs to the record carries its API name.
+    // A click on a name copies it; the page itself stays usable.
+    function createXray(host) {
+        const MAX_VALUES = 400;
+        const REDRAW_MS = 100;
+        const layer = el('div', { hidden: true });
+        const modeButtons = ['Names', 'Values'].map((label) => el('button', {
+            type: 'button',
+            class: 'banner-choice',
+            textContent: label,
+            onclick: () => {
+                showsValues = label === 'Values';
+                renderMode();
+                draw();
+            },
+        }));
+        const banner = el('div', { class: 'pick-banner with-choices', hidden: true }, [
+            el('div', { class: 'banner-choices', role: 'group', 'aria-label': 'Show' }, modeButtons),
+            'Click copies, Esc ends',
+        ]);
+        let showsValues = false;
+        // Runs only while the names are shown.
+        const observer = new MutationObserver(() => redrawSoon());
+        let runId = 0;
+        let active = false;
+        let shownJson = null;
+        let fields = null;
+        // Names already found for a text and its label
+        let names = new Map();
+        let timer = null;
+
+        // Changes inside a shadow root do not reach an observer of the page around it.
+        function observe(root) {
+            observer.observe(root, { childList: true, subtree: true, characterData: true });
+        }
+
+        function* visibleValues(root) {
+            for (const node of root.querySelectorAll('*')) {
+                if (node === host) {
+                    continue;
+                }
+                if (node.shadowRoot) {
+                    observe(node.shadowRoot);
+                    yield* visibleValues(node.shadowRoot);
+                }
+                if (!hasOwnText(node)) {
+                    continue;
+                }
+                const rect = node.getBoundingClientRect();
+                const x = rect.left + rect.width / 2;
+                const y = rect.top + rect.height / 2;
+                if (!rect.width || !rect.height || x < 0 || y < 0 || x > window.innerWidth || y > window.innerHeight) {
+                    continue;
+                }
+                // Skips what lies behind a dialog or the cockpit's own panel.
+                const top = root.elementFromPoint(x, y);
+                if (top && (top.contains(node) || node.contains(top))) {
+                    yield { node, rect };
+                }
+            }
+        }
+
+        // The text itself, without the padding of a table cell.
+        function textRect(node, rect) {
+            if (node.matches('input, select, textarea')) {
+                return rect;
+            }
+            const range = document.createRange();
+            range.selectNodeContents(node);
+            const inner = range.getBoundingClientRect();
+            return inner.width ? inner : rect;
+        }
+
+        // The end of a path says the most, so "adminData.updatedOn" becomes "…updatedOn".
+        function shorten(tag, path) {
+            const parts = path.split('.');
+            while (tag.scrollWidth > tag.clientWidth && parts.length > 1 && !(parts.length === 2 && parts[1] === 'content')) {
+                parts.shift();
+                tag.textContent = `…${parts.join('.')}`;
+            }
+        }
+
+        function renderMode() {
+            modeButtons.forEach((button) => button.setAttribute('aria-pressed', String((button.textContent === 'Values') === showsValues)));
+        }
+        renderMode();
+
+        function createTag({ path, value, sure }) {
+            const content = showsValues ? rawText(value) : path;
+            const text = sure ? content : `${content} ?`;
+            const tag = el('button', { type: 'button', class: sure ? 'xray-tag' : 'xray-tag unsure', title: `Copy ${content}`, textContent: text });
+            let shortText = text;
+            const feedback = withFeedback(tag, () => {
+                tag.textContent = shortText;
+            });
+            // Keeps the focus where it is, so menus and fields of the page stay open.
+            tag.addEventListener('pointerdown', (event) => event.preventDefault());
+            tag.addEventListener('mousedown', (event) => event.preventDefault());
+            tag.addEventListener('click', async () => {
+                if (!feedback.isBusy()) {
+                    shortText = tag.textContent;
+                }
+                const ok = await copyText(content);
+                feedback.show(ok, () => {
+                    tag.textContent = ok ? 'Copied' : 'Failed';
+                });
+            });
+            return { tag, text };
+        }
+
+        function nameOf(text, label) {
+            const key = `${text}\n${label}`;
+            if (!names.has(key)) {
+                names.set(key, nameField(fields, text, label));
+            }
+            return names.get(key);
+        }
+
+        function draw() {
+            timer = null;
+            // The old names would cover the values below them.
+            layer.hidden = true;
+            banner.style.pointerEvents = 'none';
+            const tags = [];
+            let count = 0;
+            for (const { node, rect } of visibleValues(document)) {
+                if (++count > MAX_VALUES) {
+                    break;
+                }
+                const text = textOf(node);
+                const hit = text && text.length <= MAX_TEXT ? nameOf(text, labelOf(node)) : null;
+                if (hit) {
+                    const { left, bottom } = textRect(node, rect);
+                    tags.push({ ...createTag(hit), left, top: bottom });
+                }
+            }
+            banner.style.pointerEvents = '';
+            tags.sort((a, b) => a.top - b.top || a.left - b.left);
+            for (const { tag, left, top } of tags) {
+                // A long name ends where the next one in the same line begins.
+                const next = Math.min(window.innerWidth, ...tags.filter((t) => t.left > left && Math.abs(t.top - top) < 16).map((t) => t.left));
+                Object.assign(tag.style, { left: `${left}px`, top: `${top}px`, maxWidth: `${Math.max(24, next - left - 4)}px` });
+            }
+            layer.replaceChildren(...tags.map(({ tag }) => tag));
+            layer.hidden = false;
+            if (!showsValues) {
+                tags.forEach(({ tag, text }) => shorten(tag, text));
+            }
+            return tags.length;
+        }
+
+        // A page that changes all the time must not postpone this forever, so the timer is not restarted.
+        function redrawSoon() {
+            timer ??= setTimeout(draw, REDRAW_MS);
+        }
+
+        function onScroll() {
+            layer.hidden = true;
+            clearTimeout(timer);
+            timer = setTimeout(draw, REDRAW_MS);
+        }
+
+        function stopDrawing() {
+            runId++;
+            clearTimeout(timer);
+            timer = null;
+            observer.disconnect();
+            window.removeEventListener('scroll', onScroll, true);
+            window.removeEventListener('resize', onScroll);
+            layer.hidden = true;
+            layer.replaceChildren();
+            fields = null;
+        }
+
+        function hide() {
+            stopDrawing();
+            active = false;
+            shownJson = null;
+            banner.hidden = true;
+        }
+
+        // `following`: the page may still be loading the next record, so finding nothing is no reason to stop.
+        async function show(entity, following = false) {
+            stopDrawing();
+            active = true;
+            const id = runId;
+            try {
+                const json = await loadEntityJson(entity);
+                if (id !== runId) {
+                    return;
+                }
+                shownJson = json;
+                fields = listFields(unwrapPayload(json));
+                names = new Map();
+                if (draw() > 0 || following) {
+                    banner.hidden = false;
+                }
+                window.addEventListener('scroll', onScroll, true);
+                window.addEventListener('resize', onScroll);
+                observe(document.body);
+                if (banner.hidden) {
+                    hide();
+                    ui.toast(`No values of ${entityRef(entity)} found on this page`, false);
+                }
+            } catch (err) {
+                if (id === runId) {
+                    hide();
+                    ui.toast(`The JSON could not be loaded. ${err.message}`, false);
+                }
+            }
+        }
+
+        // Follows the user to the next record and picks up saved changes.
+        subscribe(() => {
+            const json = state.current?.json;
+            if (active && shownJson && json && json !== shownJson) {
+                show(state.current, true);
+            }
+        });
+
+        return { node: el('div', {}, [layer, banner]), show, hide, isActive: () => active };
+    }
+
+    // Asks before a write on PROD. The modal dialog keeps the page from being used meanwhile.
+    function createWriteDialog() {
+        const heading = el('h3', { id: 'scc-confirm-title' });
+        const list = el('div', { class: 'confirm-list' });
+        const cancel = el('button', { type: 'button', class: 'btn', textContent: 'Cancel', onclick: () => dialog.close('') });
+        const confirm = el('button', { type: 'button', class: 'btn primary', onclick: () => dialog.close('ok') });
+        const dialog = el('dialog', { class: 'confirm', 'aria-labelledby': 'scc-confirm-title' }, [
+            heading,
+            list,
+            el('div', { class: 'confirm-actions' }, [cancel, confirm]),
+        ]);
+        let queue = Promise.resolve();
+        let shown = [];
+
+        function createChange(change) {
+            return el('div', { class: 'change' }, [
+                el('span', { class: 'field-path', textContent: change.path }),
+                el('span', { class: 'change-values' }, [
+                    'before' in change ? el('span', { class: 'change-before', textContent: rawText(change.before ?? '') }) : null,
+                    'before' in change ? ' → ' : null,
+                    el('span', { class: 'change-after', textContent: change.note || rawText(change.after ?? '') }),
+                ]),
+            ]);
+        }
+
+        function update() {
+            list.replaceChildren(...shown.flatMap((request, index) => {
+                const { changes: changed } = request;
+                const nothing = changed ? 'No changed fields' : 'The changes cannot be read from this request.';
+                const isSameRecord = index > 0 && shown[index - 1].title === request.title;
+                return [
+                    isSameRecord ? null : el('p', { textContent: request.title }),
+                    request.kind === 'delete' ? null
+                        : changed?.length ? el('div', { class: 'changes' }, changed.map(createChange))
+                            : el('p', { class: 'meta', textContent: nothing }),
+                ].filter(Boolean);
+            }));
+        }
+
+        function ask(requests) {
+            return new Promise((resolve, reject) => {
+                const { kind } = requests[0];
+                shown = requests;
+                update();
+                heading.textContent = `${WRITE_VERBS[kind]} on PROD?`;
+                confirm.textContent = WRITE_VERBS[kind];
+                confirm.classList.toggle('danger', kind === 'delete');
+                dialog.returnValue = '';
+                dialog.showModal();
+                cancel.focus();
+                // Sales Cloud may take the cockpit off the page. Then nobody can answer and no event tells.
+                const watch = setInterval(() => {
+                    if (!dialog.isConnected) {
+                        clearInterval(watch);
+                        dialog.removeEventListener('close', onClose);
+                        dialog.open = false;
+                        reject(new Error('The dialog is gone.'));
+                    }
+                }, 500);
+                const onClose = () => {
+                    clearInterval(watch);
+                    resolve(dialog.returnValue === 'ok');
+                };
+                dialog.addEventListener('close', onClose, { once: true });
+            });
+        }
+
+        return {
+            node: dialog,
+            isOpen: () => dialog.open,
+            update,
+            ask: (requests) => {
+                queue = queue.then(() => ask(requests)).catch(() => window.confirm(plainQuestion(requests)));
+                return queue;
+            },
+        };
+    }
+
     // Lets the user click a value on the page and lists the JSON fields that hold it.
     function createFieldPicker(host) {
         const POINTER_EVENTS = ['pointerdown', 'mousedown', 'mouseup', 'click', 'dblclick'];
-        const MAX_TEXT = 200;
         const outline = el('div', { class: 'pick-outline', hidden: true });
         const banner = el('div', { class: 'pick-banner', role: 'status', hidden: true });
         const result = el('div', { class: 'pick-result', role: 'dialog', 'aria-label': 'Field name', hidden: true });
         let entity = null;
         let active = false;
         let runId = 0;
-
-        function textOf(node) {
-            if (node.matches('input[type="password"]')) {
-                return '';
-            }
-            if (node.matches('select')) {
-                return cleanText(node.selectedOptions[0]?.textContent);
-            }
-            return cleanText(node.matches('input, textarea') ? node.value : node.innerText ?? node.textContent);
-        }
-
-        const parentOf = (node) => node.parentElement || node.getRootNode().host || null;
 
         // Icons and wrappers have no text of their own, so step outwards until there is some.
         function targetOf(event) {
@@ -2138,21 +3200,6 @@
                 }
             }
             return null;
-        }
-
-        function labelOf(node) {
-            const parts = [node.getAttribute('aria-label'), node.getAttribute('name'), ...[...(node.labels || [])].map((l) => l.textContent)];
-            for (let step = 0, parent = parentOf(node); parent && step < 4; step++, parent = parentOf(parent)) {
-                const text = cleanText(parent.innerText);
-                if (text.length > MAX_TEXT) {
-                    break;
-                }
-                parts.push(parent.getAttribute('aria-label'), text);
-            }
-            // In a table the label is the column heading.
-            const cell = node.closest('td');
-            parts.push(cell?.closest('table')?.tHead?.rows[0]?.cells[cell.cellIndex]?.textContent);
-            return parts.filter(Boolean).join(' ');
         }
 
         const isOwn = (event) => event.composedPath().includes(host);
@@ -2243,32 +3290,13 @@
             window.addEventListener('keydown', onKey, true);
         }
 
-        function createHit({ path, value }) {
-            const hint = el('span', { class: 'hint', 'aria-live': 'polite', textContent: 'Copy' });
-            const button = el('button', { type: 'button', class: 'pick-hit', title: path }, [
-                el('span', { class: 'pick-path', textContent: path }),
-                el('span', { class: 'pick-value', textContent: value === null ? 'null' : value === '' ? 'empty' : String(value) }),
-                hint,
-            ]);
-            const feedback = withFeedback(button, () => {
-                hint.textContent = 'Copy';
-            });
-            button.addEventListener('click', async () => {
-                const ok = await copyText(path);
-                feedback.show(ok, () => {
-                    hint.textContent = ok ? 'Copied' : 'Failed';
-                });
-            });
-            return button;
-        }
-
         async function show(text, label, rect) {
             const id = ++runId;
             let content;
             try {
                 const hits = findFields(await loadEntityJson(entity), text, label);
                 content = hits.length
-                    ? el('div', { class: 'pick-hits' }, hits.map(createHit))
+                    ? el('div', { class: 'pick-hits' }, hits.map(createFieldRow))
                     : el('p', { class: 'meta', textContent: `Not found in the JSON of ${entityRef(entity)}. The value may be calculated or belong to another record.` });
             } catch (err) {
                 content = el('p', { class: 'message', textContent: `The JSON could not be loaded. ${err.message}` });
@@ -2276,7 +3304,7 @@
             if (id !== runId) {
                 return;
             }
-            const again = el('button', { type: 'button', class: 'btn', textContent: 'Pick another', onclick: () => start(entity) });
+            const again = el('button', { type: 'button', class: 'tool', onclick: () => start(entity) }, [icon('target', 16), 'Pick another']);
             result.replaceChildren(
                 el('div', { class: 'pick-head' }, [
                     el('span', { class: 'pick-text', textContent: text, title: text }),
@@ -2292,7 +3320,7 @@
             result.style.left = `${Math.max(12, Math.min(rect.left, window.innerWidth - width - 12))}px`;
             result.style.top = `${Math.max(12, Math.min(top, window.innerHeight - height - 12))}px`;
             window.addEventListener('pointerdown', onOutsideClick, true);
-            (result.querySelector('.pick-hit') || again).focus();
+            (result.querySelector('.field-row') || again).focus();
         }
 
         return { node: el('div', {}, [outline, banner, result]), start, close };
@@ -2322,6 +3350,8 @@
 
         // --- Panel ----------------------------------------------------------
         let activeView = 'tools';
+        // The record whose JSON or hidden fields were loaded last
+        let viewedId = null;
         let panelOpen = false;
         const isVisible = (name) => () => panelOpen && activeView === name;
 
@@ -2358,6 +3388,7 @@
 
         const historyView = createHistoryView(isVisible('history'));
         const jsonView = createJsonView(() => showView('tools'));
+        const hiddenFieldsView = createHiddenFieldsView(host, () => showView('tools'));
 
         const views = {
             tools: createToolsView(),
@@ -2373,6 +3404,7 @@
                 },
             ),
             json: jsonView.node,
+            fields: hiddenFieldsView.node,
         };
 
         const body = el('div', { class: 'body', role: 'tabpanel' }, Object.values(views));
@@ -2399,18 +3431,31 @@
             for (const [viewName, node] of Object.entries(views)) {
                 node.hidden = viewName !== name;
             }
-            const activeTab = name === 'json' ? 'tools' : name;
+            const activeTab = tabNames.includes(name) ? name : 'tools';
             tabButtons.forEach((button, tabName) => {
                 button.classList.toggle('active', tabName === activeTab);
                 button.setAttribute('aria-selected', String(tabName === activeTab));
                 button.tabIndex = tabName === activeTab ? 0 : -1;
             });
             body.setAttribute('aria-labelledby', `scc-tab-${activeTab}`);
-            body.classList.toggle('fill', name === 'json');
+            body.classList.toggle('fill', RESIZABLE_VIEWS.includes(name));
             body.scrollTop = 0;
             positionPanel();
             historyView.render();
             emit();
+        }
+
+        // The JSON follows the user to the next record. Its hidden fields can only be told
+        // once the page shows it, so that view closes.
+        function followRecord() {
+            if (!panelOpen || !RESIZABLE_VIEWS.includes(activeView) || state.current?.id === viewedId) {
+                return;
+            }
+            if (activeView === 'json' && state.current) {
+                ui.showJson(state.current);
+            } else {
+                showView('tools');
+            }
         }
 
         function setOpen(open) {
@@ -2423,6 +3468,7 @@
             fab.setAttribute('aria-expanded', String(open));
             fabIcon.replaceChildren(icon(open ? 'x' : 'tool', 18));
             if (open) {
+                followRecord();
                 positionPanel();
                 historyView.render();
                 emit();
@@ -2434,6 +3480,8 @@
         }
 
         const picker = createFieldPicker(host);
+        const xray = createXray(host);
+        const writeDialog = createWriteDialog();
 
         // --- Positioning & dragging -----------------------------------------
         const MARGIN = 12;
@@ -2441,7 +3489,7 @@
         const PANEL_MAX_HEIGHT = 640;
         const MIN_WIDTH = 480;
         const MIN_HEIGHT = 320;
-        const RESIZABLE_VIEWS = ['json'];
+        const RESIZABLE_VIEWS = ['json', 'fields'];
         let liveSize = null;
         let scale = 0;
         const scaled = (value) => Math.round(value * scale);
@@ -2606,7 +3654,16 @@
         });
 
         document.addEventListener('keydown', (event) => {
+            if (writeDialog.isOpen()) {
+                return;
+            }
             const jsonActive = panelOpen && activeView === 'json';
+            if (event.key === 'Escape' && xray.isActive()) {
+                event.preventDefault();
+                event.stopPropagation();
+                xray.hide();
+                return;
+            }
             if (event.key === 'Escape' && panelOpen) {
                 // First Esc clears the JSON search, second one closes the panel.
                 if (jsonActive && jsonView.isSearchFocused(shadow) && jsonView.clearSearch()) {
@@ -2633,10 +3690,43 @@
             event.stopPropagation();
             if (shortcut.action === 'toggle') {
                 toggle();
+            } else if (shortcut.action === 'show-field-names') {
+                // Holding the keys repeats the event.
+                if (!event.repeat) {
+                    toggleFieldNames();
+                }
             } else {
                 runActionFromShortcut(shortcut.action);
             }
         }, true);
+
+        // A short press switches the names on or off, a long one shows them until the keys are released.
+        const HOLD_MS = 400;
+        let pressedAt = 0;
+
+        function toggleFieldNames() {
+            if (xray.isActive()) {
+                xray.hide();
+                return;
+            }
+            pressedAt = Date.now();
+            runActionFromShortcut('show-field-names');
+        }
+
+        function releaseFieldNames() {
+            if (pressedAt && Date.now() - pressedAt >= HOLD_MS) {
+                xray.hide();
+            }
+            pressedAt = 0;
+        }
+
+        window.addEventListener('keyup', (event) => {
+            if (event.code === 'KeyX' || event.key === 'Alt') {
+                releaseFieldNames();
+            }
+        }, true);
+        // Switching windows swallows the keyup.
+        window.addEventListener('blur', releaseFieldNames);
 
         async function runActionFromShortcut(actionId) {
             const action = actions.find((a) => a.id === actionId);
@@ -2666,16 +3756,30 @@
         }
 
         ui.toast = showToast;
+        ui.confirmWrites = writeDialog.ask;
+        ui.updateWrites = writeDialog.update;
+        ui.showFieldNames = (entity) => {
+            setOpen(false);
+            xray.show(entity);
+        };
         ui.pickField = (entity) => {
             setOpen(false);
+            xray.hide();
             picker.start(entity);
         };
+        ui.showHiddenFields = (entity) => {
+            viewedId = entity.id;
+            showView('fields');
+            hiddenFieldsView.load(entity);
+        };
         ui.showJson = (entity) => {
+            viewedId = entity.id;
             showView('json');
             jsonView.load(entity);
         };
 
         // --- Reactive bits --------------------------------------------------
+        subscribe(followRecord);
         subscribe(() => {
             const next = SIZES[settings.size] || SIZES[DEFAULT_SIZE];
             if (next === scale) {
@@ -2716,7 +3820,7 @@
         });
 
         fabIcon.append(icon('tool', 18));
-        shadow.append(styleNode, envStrip, panel, picker.node, toast, fab);
+        shadow.append(styleNode, envStrip, xray.node, panel, picker.node, toast, fab, writeDialog.node);
         document.body.appendChild(host);
         applyFabPosition();
         showView('tools');
@@ -2726,15 +3830,16 @@
     // Bootstrap
     // =====================================================================
 
-    // Without a browser, the script only hands its field matching to the tests.
+    // Without a browser, the script only hands its logic to the tests.
     if (typeof document === 'undefined') {
-        module.exports = { findFields };
+        module.exports = { findFields, nameField, hiddenFields, listFields, lastChange, writeOf, diffFields, changesOf, describeWrite, graceKey, entities, settings, saveSettings, recordResponse, linkTemplate, watchResourceTimings, installInterceptors };
         return;
     }
 
     installInterceptors();
     watchResourceTimings();
     watchUrl();
+    watchStorage();
 
     if (document.readyState === 'loading') {
         document.addEventListener('DOMContentLoaded', createCockpit, { once: true });

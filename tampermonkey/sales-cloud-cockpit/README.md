@@ -17,9 +17,9 @@ Click the button to open the panel:
 
 | Tab | What it contains |
 | --- | --- |
-| Tools | Links to copy; the record's JSON; the field name finder; a field to open a record by ID |
-| History | The last 15 records you opened, without the current one |
-| Settings | Environment, size, visible tools, link patterns, shortcuts |
+| Tools | Last change; links to copy; the record's JSON; field names and hidden fields; a field to open a record by ID |
+| History | The last 15 records you opened, without the current one; the records you saved, created or deleted today |
+| Settings | Environment, size, question before writes on PROD, visible tools, link patterns, shortcuts |
 
 | Shortcut | Action |
 | --- | --- |
@@ -28,12 +28,21 @@ Click the button to open the panel:
 | Alt+I | Copy the object ID |
 | Alt+L | Copy the direct link |
 | Alt+P | Find the API name of a field |
+| Alt+X | Show or hide the API names of all recognised fields; hold the keys to show them only for a moment |
 | Ctrl+F | Search in the JSON viewer |
 | Esc | Clear the JSON search or close the panel |
 
 **Field names.** Press Alt+P or choose "Field name" in the Tools tab, then click a value on the page. The script looks for that value in the record's JSON and lists the matching fields, e.g. `totalNetAmount.content`; a click copies the name. It recognises amounts, dates and status codes in their displayed form, with English or German formatting. If a value occurs more than once, the field whose name resembles the label on the page comes first. Translated status texts can't be matched to their codes, and values inside a mashup can't be picked.
 
+**All field names at once.** Press Alt+X or choose "All field names" in the Tools tab. Each value on the page that belongs to the open record then carries its API name; a click on a name copies it. "Values" at the top switches to the values as the API delivers them, e.g. `IN_PROCESS` for "In Process". The page stays usable, and the names follow you to the next record until you press Alt+X or Esc. A white label with a question mark means that another field fits just as well. Values without a clear match stay unlabelled.
+
+**Hidden fields.** "Hidden fields" in the Tools tab lists every field that has a value but doesn't appear on the page. The comparison covers what is on the page at that moment, so fields on another tab of the record count as hidden.
+
+**Question before writes on PROD.** If the environment is set to PROD, the script holds back requests that save, create or delete a record until you confirm. The question lists the changed fields with their old and new values. Entries that would be removed are listed as "removed". The answer applies to further requests of the same kind for five seconds, because one click on "Save" can send several. For deleted entries that holds within one record; deleting a whole record always asks again. If you cancel, Sales Cloud sees a failed request. The script doesn't ask for actions such as "Submit", batch requests, changes made inside a mashup or new records of a type it hasn't seen yet, so don't rely on it as the only protection. You can turn it off in the settings.
+
 The header shows the display ID and the object ID in every tab; click one to copy it. The Tools tab shows a separate quote ID only when it differs from the object ID, for example on an account you opened from a quote.
+
+**Changed today.** The second list in the History tab shows the records you saved, created or deleted today in this browser. It recognises the same requests as the question before writes, in every environment.
 
 **Privacy.** Settings and history stay in the browser's local storage. The script reads the page's API responses to detect the open record and sends nothing to other servers.
 
