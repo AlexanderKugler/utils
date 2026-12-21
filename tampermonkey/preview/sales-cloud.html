@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cockpit preview</title>
+<style>
+    body { margin: 0; background: #f5f6f7; color: #1d2d3e; font: 14px/1.45 "72", "Segoe UI", system-ui, sans-serif; }
+    header { display: flex; flex-wrap: wrap; gap: 4px 20px; align-items: center; padding: 12px 24px; background: #fff; border-bottom: 1px solid #d9dfe5; }
+    header a { color: #0064d9; }
+    header a[aria-current] { color: inherit; font-weight: 700; text-decoration: none; }
+    main { padding: 24px; }
+    h1 { margin: 0 0 16px; font-size: 20px; }
+    table { width: 100%; border-collapse: collapse; background: #fff; }
+    th, td { padding: 10px 12px; border-bottom: 1px solid #e5e9ed; text-align: left; }
+</style>
+<script>
+    // Runs before the cockpit. ?state= seeds its storage, ?view= opens a tab, ?env= sets the environment.
+    const params = new URLSearchParams(location.search);
+    const scenario = params.get('state') || 'record';
+    if (params.has('state') || params.has('view')) {
+        const hour = 3600e3;
+        const visit = (type, id, displayId, name, age) => ({ type, id, displayId, name, at: Date.now() - age });
+        localStorage.setItem('scc:settings', JSON.stringify({ environment: params.get('env') || '' }));
+        localStorage.setItem('scc:history', JSON.stringify(scenario === 'empty' ? [] : [
+            visit('accounts', 'a81d40f7-22c9-4e6b-8f13-5b0c7e96d2a4', '1000234', 'Example Waterworks', 0.2 * hour),
+            visit('opportunities', '6c0e91b2-4f3a-4d78-9a25-e7b1f8034c6d', '7731', 'Service contract renewal', 2 * hour),
+            visit('salesQuotes', 'd94a7e05-81b6-4c2f-a3d9-0f62c5b8e714', '10467', 'Replacement valves with a deliberately long name to test truncation', 5 * hour),
+            visit('contacts', '58f1c3a9-6e27-4b04-8d5c-a290e47b1f36', null, null, 30 * hour),
+        ]));
+    }
+    // The cockpit uses a closed shadow root; the preview opens it to reach the tabs.
+    const attachShadow = Element.prototype.attachShadow;
+    Element.prototype.attachShadow = function (init) {
+        const root = attachShadow.call(this, { ...init, mode: 'open' });
+        window.cockpit = root;
+        return root;
+    };
+</script>
+<script src="/sales-cloud-cockpit.js"></script>
+</head>
+<body>
+<header>
+    <strong>Preview, made-up data</strong>
+    <a href="/?state=record&view=tools">Tools</a>
+    <a href="/?state=record&view=history">History</a>
+    <a href="/?state=record&view=settings">Settings</a>
+    <a href="/?state=record&view=json">JSON</a>
+    <a href="/?state=empty&view=tools">No record</a>
+    <a href="/?state=empty&view=history">Empty history</a>
+    <a href="/?state=record&view=tools&env=PROD">PROD</a>
+    <a href="/?state=record&view=closed&env=TEST">Closed, TEST</a>
+</header>
+<main>
+    <h1>Sales Quote 10482</h1>
+    <table>
+        <thead><tr><th>Line</th><th>Product</th><th>Description</th><th>Quantity</th><th>Net amount</th></tr></thead>
+        <tbody>
+            <tr><td>10</td><td>P-100</td><td>Centrifugal pump</td><td>2</td><td>31,800.00 EUR</td></tr>
+            <tr><td>20</td><td>S-220</td><td>Pressure sensor</td><td>6</td><td>4,950.50 EUR</td></tr>
+            <tr><td>30</td><td>SV-01</td><td>Installation on site</td><td>1</td><td>11,500.00 EUR</td></tr>
+        </tbody>
+    </table>
+</main>
+<script>
+    for (const link of document.querySelectorAll('header a')) {
+        if (link.getAttribute('href') === location.pathname + location.search) {
+            link.setAttribute('aria-current', 'page');
+        }
+    }
+    const QUOTE = '/api/v1/sales-quote-service/salesQuotes/3f2b8c14-7d5e-4a91-b6c0-91e4d27fa853';
+    const TAB_LABELS = { tools: 'Tools', history: 'History', settings: 'Settings' };
+    const view = params.get('view');
+
+    function clickButton(text) {
+        [...cockpit.querySelectorAll('button')].find((button) => button.textContent.includes(text))?.click();
+    }
+
+    async function loadPage() {
+        if (view && view !== 'closed') {
+            cockpit.querySelector('.fab').click();
+            clickButton(TAB_LABELS[view] || TAB_LABELS.tools);
+        }
+        if (scenario === 'empty') {
+            return;
+        }
+        await fetch(QUOTE, { headers: { Accept: 'application/json' } });
+        if (view === 'json') {
+            setTimeout(() => clickButton('JSON'), 50);
+        }
+        await Promise.all([
+            fetch('/api/v1/account-service/accounts/a81d40f7-22c9-4e6b-8f13-5b0c7e96d2a4'),
+        ]);
+    }
+    addEventListener('load', loadPage);
+</script>
+</body>
+</html>

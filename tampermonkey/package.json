@@ -4,7 +4,8 @@
   "private": true,
   "description": "Userscripts for Tampermonkey",
   "scripts": {
-    "test": "node --test test/*.test.mjs"
+    "test": "node --test test/*.test.mjs",
+    "preview": "node preview/server.mjs"
   },
   "license": "MIT"
 }
