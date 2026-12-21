@@ -54,7 +54,17 @@ In the `tampermonkey` folder, run:
 npm run preview
 ```
 
-Then open http://localhost:4173/. The page imitates Sales Cloud with made-up records and loads the real script. The links at the top open each tab and state and switch between the two versions. Reload the page after changing the script.
+Then open http://localhost:4173/. The page imitates Sales Cloud with made-up records and loads the real script. Reload it after changing the script.
+
+The panel on the left controls the preview:
+
+| Tab | What it does |
+| --- | --- |
+| Page | Opens a record or the home page, sets the environment, and shows the Cockpit closed or in one of its views, also with an empty history |
+| Simulate | Switches situations on and off: failing or slow requests such as "Session expired" or "Edit conflict", and unusual data such as "Huge record". Several can be on at the same time; two that contradict each other replace each other. "Change it as a colleague" edits the open record on the server |
+| Details | The settings behind these situations: errors and delays for loading and saving, what a save sends and returns, `fetch` or `XMLHttpRequest`, the kind of record, the version of the Cockpit |
+
+The header shows how many settings differ from normal. They stay on after a reload until you click "Everything normal". "Restore data" undoes all changes to the records. The arrow at the top hides the panel.
 
 ## The fundamental version
 

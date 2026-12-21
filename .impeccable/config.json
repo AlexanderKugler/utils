@@ -1,0 +1,26 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "border-accent-on-rounded",
+        "value": "*",
+        "files": [
+          "tampermonkey/sales-cloud-cockpit/preview/sales-cloud.css"
+        ],
+        "createdAt": "2026-12-21T15:19:01.647Z",
+        "reason": "Claude: L117 copies the coloured top edge of Task Pins/Data Pins in SAP's own screenshots; L174 is a tab underline"
+      },
+      {
+        "rule": "dark-glow",
+        "value": "*",
+        "files": [
+          "tampermonkey/sales-cloud-cockpit/preview/sales-cloud.html"
+        ],
+        "createdAt": "2026-12-21T15:19:01.660Z",
+        "reason": "Claude: all shadows are neutral blue-grey elevation shadows imitating the CRM, no coloured glow"
+      }
+    ]
+  }
+}

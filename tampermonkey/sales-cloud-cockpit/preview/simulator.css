@@ -1,0 +1,103 @@
+/* The preview's own controls, in the style of the cockpit: same colours, one font size,
+   blue text without boxes, and a light blue field around whatever is selected. */
+
+.panel, .panel-show {
+    --ink: #1d2d3e;
+    --muted: #556b82;
+    --line: #d9dfe5;
+    --control-line: #8396a8;
+    --sap-blue: #0070f2;
+    --accent: #0064d9;
+    --accent-hover: #0054b8;
+    --accent-soft: #eaf3ff;
+    color: var(--ink);
+    font: 14px/18px "72", "Segoe UI", system-ui, -apple-system, Arial, sans-serif;
+}
+
+.workspace { display: flex; flex: 1; min-height: 0; }
+.workspace #app { min-width: 0; contain: layout; }
+
+/* Docked beside the page, so it never covers the cockpit. */
+.panel { display: flex; flex: none; flex-direction: column; width: 320px; padding: 0 16px; border-right: 1px solid var(--line); background: #fff; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--control-line) transparent; }
+.panel > * { flex: none; }
+.panel h2 { margin: 16px 0 4px; color: var(--muted); font-size: 14px; font-weight: 400; }
+
+.panel-header { display: flex; position: sticky; top: 0; z-index: 1; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin: 0 -16px; padding: 12px 10px 0 16px; background: var(--sap-blue); color: #fff; }
+.panel-header h1 { font-size: 20px; font-weight: 600; line-height: 28px; }
+.panel-count { padding: 2px 8px; border-radius: 6px; background: #fff; color: var(--accent); font-weight: 600; }
+.panel-count:empty { display: none; }
+.panel-hide { width: 32px; height: 32px; margin-left: auto; border-radius: 8px; color: #fff; }
+.panel-hide:hover { background: var(--accent-hover); }
+.panel-hide:focus-visible { outline-color: #fff; outline-offset: -2px; }
+
+/* Cut out of the blue header, like the tabs of the cockpit */
+.panel-tabs { display: flex; gap: 4px; width: 100%; margin-left: -8px; }
+.panel-tabs button { padding: 9px 14px; border-radius: 8px 8px 0 0; color: #fff; font-weight: 600; }
+.panel-tabs button:hover { background: var(--accent-hover); }
+.panel-tabs button:focus-visible { outline-color: #fff; outline-offset: -3px; }
+.panel-tabs [aria-selected="true"], .panel-tabs [aria-selected="true"]:hover { background: #fff; box-shadow: 0 1px 0 #fff; color: var(--accent); }
+.panel-tabs [aria-selected="true"]:focus-visible { outline-color: var(--accent); }
+.panel-page { padding-bottom: 16px; }
+
+/* Everything that can be chosen */
+.panel-tile, .panel-views button, .panel-environments button { border-radius: 8px; color: var(--accent); font-weight: 600; }
+.panel-tile:hover, .panel-views button:hover, .panel-environments button:hover { background: var(--accent-soft); text-decoration: none; }
+.panel [aria-pressed="true"], .panel [aria-current] { background: var(--env, var(--accent-soft)); color: var(--env-ink, var(--accent)); box-shadow: inset 0 0 0 1px var(--env-ink, var(--accent)); }
+.panel button:disabled { opacity: .5; background: none; cursor: default; }
+
+/* A list to pick from: icon, label and a note below it. */
+.panel-list, .panel-environments, .panel-views { display: grid; gap: 2px 4px; margin: 0 -8px; }
+.panel-views { grid-template-columns: repeat(3, 1fr); }
+.panel-environments { grid-template-columns: repeat(5, auto); justify-content: space-between; }
+.panel-views button, .panel-environments button { height: 32px; padding: 0 8px; text-align: left; white-space: nowrap; }
+.panel-tile { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; column-gap: 10px; align-items: center; padding: 5px 8px; text-align: left; }
+.panel-tile .icon { grid-row: span 2; }
+.panel-label { grid-column: 2; }
+.panel-note { grid-column: 2; overflow: hidden; color: var(--muted); font-weight: 400; text-overflow: ellipsis; white-space: nowrap; }
+
+/* What can be switched on and off has a checkbox, as in the settings of the cockpit. */
+.panel-tile[aria-pressed] .panel-label { color: var(--ink); }
+.panel-tile[aria-pressed]::after { grid-area: 1 / 3 / span 2; width: 16px; height: 16px; border: 1px solid var(--control-line); border-radius: 3px; content: ""; }
+.panel-tile[aria-pressed="true"]::after { border-color: var(--accent); background: var(--accent) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3 7.5 2.8 2.8L11 4.5'/%3E%3C/svg%3E") center no-repeat; }
+[data-environment="DEV"] { --env: #ebf5cb; --env-ink: #256f3a; }
+[data-environment="TEST"] { --env: #fff3b8; --env-ink: #a45d00; }
+[data-environment="QA"] { --env: #ded3ff; --env-ink: #552cff; }
+[data-environment="PROD"] { --env: #ffd0e7; --env-ink: #aa0808; }
+
+.panel fieldset { min-width: 0; margin: 0; padding: 16px 0 0; border: 0; }
+.panel legend { float: left; width: 100%; margin-bottom: 4px; padding: 0; color: var(--muted); }
+.panel legend + * { clear: both; }
+.panel .row { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 8px; align-items: center; min-height: 38px; color: var(--ink); font-weight: 400; }
+.panel select {
+    width: 100%;
+    height: 32px;
+    padding: 0 28px 0 10px;
+    border: 1px solid var(--accent);
+    border-radius: 8px;
+    background: #fff url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' fill='none' stroke='%230064d9' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m2.5 4.5 3.5 3.5 3.5-3.5'/%3E%3C/svg%3E") no-repeat right 10px center;
+    color: var(--ink);
+    text-overflow: ellipsis;
+    appearance: none;
+    cursor: pointer;
+}
+.panel select:hover { background-color: var(--accent-soft); }
+.panel .changed { color: var(--accent); font-weight: 600; }
+.panel .changed select { background-color: var(--accent-soft); color: var(--accent); }
+.panel .check { display: flex; gap: 8px; align-items: center; min-height: 28px; color: var(--ink); font-weight: 400; cursor: pointer; }
+.panel input[type="checkbox"] { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
+.panel output { display: block; margin-top: 8px; color: var(--muted); }
+.panel output:empty { display: none; }
+
+.panel .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.panel .check + .actions, .panel-list + .actions { margin-top: 12px; }
+.panel-button { height: 32px; padding: 0 10px; border: 1px solid var(--accent); border-radius: 8px; background: #fff; color: var(--accent); font-weight: 600; white-space: nowrap; }
+.panel-button:hover { background: var(--accent-soft); }
+.panel .panel-footer { position: sticky; bottom: 0; margin: auto -16px 0; padding: 10px 16px; border-top: 1px solid var(--line); background: #fff; }
+.panel-footer .panel-button { padding: 0 8px; border: 0; }
+.panel-footer .panel-button:first-child { margin: 0 auto 0 -8px; }
+.panel-footer .panel-button:last-child { margin-right: -8px; }
+
+/* Like the cockpit's own button on the other side */
+.panel-show { display: flex; position: fixed; bottom: 20px; left: 20px; z-index: 50; gap: 8px; align-items: center; height: 44px; padding: 0 16px; border-radius: 8px; background: var(--sap-blue); box-shadow: 0 2px 8px rgba(29, 45, 62, .3); color: #fff; font-weight: 600; }
+.panel-show:hover { background: var(--accent); }
+.panel-show:focus-visible { outline-color: #fff; outline-offset: -4px; }
