@@ -234,6 +234,6 @@
     removeBadge();
   }
 
-  setInterval(update, 1500); // the site is a single-page app that re-renders often
+  setInterval(update, 150); // the site is a single-page app that re-renders often
   update();
 })();

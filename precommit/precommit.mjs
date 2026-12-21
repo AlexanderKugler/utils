@@ -22,8 +22,9 @@
 //     in ~/.cache/precommit, so nothing is added to the project. Delete it to reset.
 //   - Exit code 0 = everything passed, 1 = at least one step failed, 2 = bad argument.
 //
-// Layout of this file: 1. command line  2. terminal helpers  3. logo  4. step summaries
-//                      5. running steps  6. live rendering  7. main flow
+// Layout of this file: 1. command line  2. terminal helpers  3. logo  4. running steps
+//                      5. live rendering  6. main flow
+// The texts after the checkmarks (step summaries) are worked out in lib/summaries.mjs.
 
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -33,6 +34,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { detectParts } from './lib/detect.mjs';
 import { subFolders } from './lib/files.mjs';
+import { stripAnsi, SUMMARIES } from './lib/summaries.mjs';
 
 // ---------------------------------------------------------------------------------------------
 // 1. Command line
@@ -172,9 +174,6 @@ const rgb = (color, text, extra = '') =>
 /** Elapsed seconds since `start` (a Date.now() value), with one decimal. */
 const seconds = (start) => ((Date.now() - start) / 1000).toFixed(1);
 
-/** Removes colour codes, so the output of the tools can be searched with plain regexes. */
-const stripAnsi = (text) => text.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '');
-
 // ---------------------------------------------------------------------------------------------
 // 3. Logo
 // ---------------------------------------------------------------------------------------------
@@ -229,83 +228,7 @@ function printLogo(logo) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// 4. Step summaries
-// ---------------------------------------------------------------------------------------------
-
-/**
- * Turns the raw output of a successful step into the short text shown after its checkmark.
- * Returns { text } and optionally
- *   changed   list of files the step rewrote (the formatter)
- *   outdated  packages with a newer version
- *   held      packages with a newer version that is held back on purpose
- *   unknown   true when the check could not run
- * The regexes depend on the tools' output; when it does not match, a generic text is used.
- * Steps whose tool prints nothing useful set a fixed `text` in their config instead.
- */
-const SUMMARIES = {
-  // Prettier prints "file 3ms" for a file it rewrote and "file 3ms (unchanged)" for the others.
-  format: (output) => {
-    const changed = stripAnsi(output)
-      .split('\n')
-      .map((line) => line.trim().match(/^(\S+) \d+ms$/)?.[1])
-      .filter(Boolean);
-    return changed.length === 0
-      ? { text: 'all files formatted' }
-      : { text: `${changed.length} file(s) reformatted`, changed };
-  },
-  // oxlint prints either a total ("Found 2 warnings and 0 errors.") or, in a pipe, only one line
-  // per finding ("file:1:2: warning rule: ...").
-  // ESLint prints "✖ 5 problems (0 errors, 5 warnings)" and rows like "  3:1  warning  ...".
-  // Output that matches neither tool is not claimed to be clean: then it just says "passed".
-  lint: (output) => {
-    const plain = stripAnsi(output);
-    const total = plain.match(/Found (\d+) warnings? and (\d+) errors?/);
-    if (total) return { text: `${total[1]} warnings, ${total[2]} errors` };
-    const eslint = plain.match(/(\d+) problems? \((\d+) errors?, (\d+) warnings?\)/);
-    if (eslint) return { text: `${eslint[3]} warnings, ${eslint[2]} errors` };
-    const warnings =
-      (plain.match(/:\d+:\d+: warning /g)?.length ?? 0) + (plain.match(/^\s+\d+:\d+\s+warning\s/gm)?.length ?? 0);
-    if (warnings) return { text: `${warnings} warnings` };
-    return { text: plain.trim() === '' ? 'no issues' : 'passed' };
-  },
-  // The script's own first line is the message, e.g. "65 messages in sync (en, de)".
-  firstLine: (output) => ({ text: stripAnsi(output).trim().split('\n')[0] }),
-  // JSON of `npm outdated`: { <package>: info | info[] (one per workspace) }
-  outdated: (output) => {
-    let report;
-    try {
-      report = JSON.parse(output.slice(output.indexOf('{')));
-    } catch {
-      return { text: 'could not check (offline?)', unknown: true };
-    }
-    if (report.error) return { text: 'could not check (offline?)', unknown: true };
-    // A package used by several workspaces comes as a list; each installed version counts once
-    const found = new Map();
-    for (const [name, info] of Object.entries(report)) {
-      for (const { current = 'missing', wanted, latest } of [info].flat()) {
-        const major = Number.parseInt(latest, 10) > Number.parseInt(current, 10);
-        const held = current === wanted ? config.heldBack?.[name] : undefined;
-        found.set(`${name} ${current}`, { name, current, wanted, latest, major, held });
-      }
-    }
-    const held = [...found.values()].filter((p) => p.held);
-    const open = [...found.values()].filter((p) => !p.held);
-    const note = held.length ? ` · ${held.length} held back` : '';
-    if (open.length === 0) return { text: `up to date${note}`, held };
-    const majors = open.filter((p) => p.major).length;
-    return { text: `${open.length} outdated (${majors} major)${note}`, outdated: open, held };
-  },
-  // Vitest prints "Tests  18 passed (18)"; with coverage there is also an "All files | 92.5 |" row.
-  tests: (output) => {
-    const plain = stripAnsi(output);
-    const tests = plain.match(/Tests\s+(.+?)\s+\(\d+\)/)?.[1] ?? 'passed';
-    const coverage = plain.match(/All files\s*\|\s*([\d.]+)/)?.[1];
-    return { text: coverage ? `${tests} · ${coverage}% coverage` : tests };
-  },
-};
-
-// ---------------------------------------------------------------------------------------------
-// 5. Running steps
+// 4. Running steps
 // ---------------------------------------------------------------------------------------------
 
 /**
@@ -385,7 +308,7 @@ async function runPart(part) {
 
     if (ok) {
       step.status = 'done';
-      step.result = step.summary ? SUMMARIES[step.summary](output) : { text: step.text };
+      step.result = step.summary ? SUMMARIES[step.summary](output, config) : { text: step.text };
       logFinishedStep(part, step);
       continue;
     }
@@ -416,7 +339,7 @@ function logFinishedStep(part, step) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// 6. Live rendering
+// 5. Live rendering
 // ---------------------------------------------------------------------------------------------
 
 const FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏']; // spinner
@@ -508,10 +431,6 @@ function renderLines() {
 }
 
 /**
- * Redraws the checklist in place: move the cursor up over the previous drawing, then overwrite
- * every line. The number of lines never changes, which keeps this simple.
- */
-/**
  * Cuts a line to `columns` visible characters; colour codes take no room and are kept.
  * A line that wrapped would take two rows, and moving the cursor up by the number of lines
  * would then leave old copies of the checklist behind.
@@ -537,6 +456,10 @@ function fitWidth(line, columns) {
 }
 
 let drawnLines = 0;
+/**
+ * Redraws the checklist in place: move the cursor up over the previous drawing, then overwrite
+ * every line. The number of lines never changes, which keeps this simple.
+ */
 function draw() {
   const columns = process.stdout.columns || 80;
   const lines = renderLines().map((line) => fitWidth(line, columns));
@@ -549,7 +472,7 @@ function draw() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// 7. Main flow
+// 6. Main flow
 // ---------------------------------------------------------------------------------------------
 
 console.log('');

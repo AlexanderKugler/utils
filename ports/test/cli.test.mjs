@@ -8,6 +8,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { age, palette, renderList, urlOf } from '../lib/render.mjs';
 
+// The checks below read plain text. precommit sets FORCE_COLOR=1 for the tests it runs, and every
+// process started here would inherit it: without it they print no colour, as in any pipe.
+delete process.env.FORCE_COLOR;
+
 const CLI = fileURLToPath(new URL('../ports.mjs', import.meta.url));
 const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'ports-test-')));
 after(() => rmSync(root, { recursive: true, force: true }));
