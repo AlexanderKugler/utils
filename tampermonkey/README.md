@@ -1,12 +1,12 @@
 # tampermonkey
 
-Userscripts for the browser extension [Tampermonkey](https://www.tampermonkey.net/). Each `.js` file is one script.
+Userscripts for the browser extension [Tampermonkey](https://www.tampermonkey.net/). Each `.js` file in this folder is one script; the Sales Cloud Cockpit has a folder of its own.
 
 | Script | Site | What it does |
 | --- | --- | --- |
 | [scalable-capital-percent-view.js](scalable-capital-percent-view.js) | Scalable Capital | Shows the change in percent next to the amounts on the Overview and Insights pages |
 | [jira-ticket-notes.js](jira-ticket-notes.js) | Jira Cloud | Private notes per ticket, in a panel on the ticket page |
-| [sales-cloud-cockpit.js](sales-cloud-cockpit.js) | SAP Sales Cloud | Copies IDs and links of the open record, shows its JSON |
+| [sales-cloud-cockpit/](sales-cloud-cockpit/README.md) | SAP Sales Cloud | Copies IDs and links of the open record, shows its JSON |
 
 ## Install a script
 
@@ -73,34 +73,7 @@ If a note is changed in another tab, an open panel shows the new version, unless
 
 ## Sales Cloud Cockpit
 
-A button at the bottom right of SAP Sales Cloud shows the display ID of the open record. If you set an environment (DEV, TEST, QA or PROD) in the settings, the button takes its colour. Click it to open the panel:
-
-| Tab | What it contains |
-| --- | --- |
-| Tools | Object ID, display ID and links of the record, one click to copy each; the record's JSON; a field to open a record by ID |
-| History | The last 15 records you opened |
-| Settings | Environment, visible tools, link patterns, shortcuts |
-
-| Shortcut | Action |
-| --- | --- |
-| Alt+K | Open or close the panel |
-| Alt+Q | Copy the ID of the last quote |
-| Alt+I | Copy the object ID |
-| Alt+L | Copy the direct link |
-| Ctrl+F | Search in the JSON viewer |
-| Esc | Clear the JSON search or close the panel |
-
-The Tools tab shows a separate quote ID only when it differs from the object ID, for example on an account you opened from a quote.
-
-**Privacy.** Settings and history stay in the browser's local storage. The script reads the page's API responses to detect the open record and sends nothing to other servers.
-
-### Preview without Sales Cloud
-
-```sh
-npm run preview
-```
-
-Then open http://localhost:4173/. The page imitates Sales Cloud with made-up records and loads the real script. The links at the top open each tab and state. Reload the page after changing the script.
+Has its own folder and [README](sales-cloud-cockpit/README.md), with functions, shortcuts and a preview that works without Sales Cloud.
 
 ## Tests
 

@@ -35,19 +35,24 @@
         'cases', 'salesOrders', 'appointments', 'tasks', 'visits',
     ];
 
-    // `ink` is the text colour that stays readable on `color`.
     const ENVIRONMENTS = {
-        DEV: { color: '#2e7d32', ink: '#fff' },
-        TEST: { color: '#f9a825', ink: '#1d2d3e' },
-        QA: { color: '#ef6c00', ink: '#1d2d3e' },
-        PROD: { color: '#c62828', ink: '#fff' },
+        // strip: line along the top of the page; background and ink: label, colours from SAP fundamental-styles
+        DEV: { strip: '#2e7d32', background: '#ebf5cb', ink: '#256f3a' },
+        TEST: { strip: '#f9a825', background: '#fff3b8', ink: '#a45d00' },
+        QA: { strip: '#552cff', background: '#ded3ff', ink: '#552cff' },
+        PROD: { strip: '#c62828', background: '#ffd0e7', ink: '#aa0808' },
     };
+
+    // Factor for every size in the interface.
+    const SIZES = { Small: 1, Medium: 1.15, Large: 1.3, 'Extra large': 1.5 };
+    const DEFAULT_SIZE = 'Medium';
 
     const SHORTCUTS = [
         { code: 'KeyK', keys: 'Alt+K', label: 'Open / close cockpit', action: 'toggle' },
         { code: 'KeyQ', keys: 'Alt+Q', label: 'Copy quote ID', action: 'copy-quote-id' },
         { code: 'KeyI', keys: 'Alt+I', label: 'Copy object ID', action: 'copy-object-id' },
         { code: 'KeyL', keys: 'Alt+L', label: 'Copy direct link', action: 'copy-link' },
+        { code: 'KeyP', keys: 'Alt+P', label: 'Find the API name of a field', action: 'find-field' },
     ];
 
     // =====================================================================
@@ -79,6 +84,7 @@
         linkTemplates: {},
         fabPosition: null,
         panelSize: null,
+        size: DEFAULT_SIZE,
         ...storage.get('settings', {}),
     };
 
@@ -577,11 +583,169 @@
     }
 
     // =====================================================================
+    // Field finder: which JSON field holds a value shown on the page?
+    // =====================================================================
+
+    const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+    const GERMAN_MONTHS = { 'mär': 3, mrz: 3, mai: 5, okt: 10, dez: 12 };
+    const MAX_FIELD_HITS = 20;
+
+    function cleanText(text) {
+        return String(text ?? '').replace(/\s+/g, ' ').trim();
+    }
+
+    // "IN_PROCESS", "In Process" and "in-process" all become "inprocess".
+    function compactText(text) {
+        return cleanText(text).toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+    }
+
+    // Reads "48.250,50 EUR" and "48,250.50 EUR"; an ambiguous "1.234" gives both readings.
+    function numbersIn(text) {
+        const match = /^[^\d\p{L}+-]*\p{L}{0,4}\s?([+-]?\d[\d.,'’\s]*)\s?[%\p{L}\p{Sc}°/]{0,6}$/u.exec(cleanText(text));
+        if (!match) {
+            return [];
+        }
+        const digits = match[1].replace(/['’\s]/g, '');
+        const readings = [];
+        for (const [group, decimal] of [['.', ','], [',', '.']]) {
+            const [whole, fraction = '', ...rest] = digits.split(decimal);
+            const grouped = whole.split(group);
+            if (rest.length || fraction.includes(group) || grouped.slice(1).some((part) => part.length !== 3)) {
+                continue;
+            }
+            const value = Number(`${grouped.join('')}.${fraction || '0'}`);
+            if (Number.isFinite(value)) {
+                readings.push({ value, decimals: fraction.length });
+            }
+        }
+        return readings;
+    }
+
+    // Dates as "2026-12-18"; 01/02/2026 gives both day-first and month-first.
+    function datesIn(text) {
+        const clean = cleanText(text).toLowerCase();
+        const days = new Set();
+        const add = (year, month, day) => {
+            if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+                const fullYear = Number(year) < 100 ? 2000 + Number(year) : Number(year);
+                days.add(`${fullYear}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`);
+            }
+        };
+        let match = /^(\d{4})-(\d{1,2})-(\d{1,2})/.exec(clean);
+        if (match) {
+            add(match[1], Number(match[2]), Number(match[3]));
+        }
+        match = /^(\d{1,2})[./-](\d{1,2})[./-](\d{4}|\d{2})(?!\d)/.exec(clean);
+        if (match) {
+            add(match[3], Number(match[2]), Number(match[1]));
+            add(match[3], Number(match[1]), Number(match[2]));
+        }
+        match = /^(\d{1,2})\.? (\p{L}{3})\p{L}*\.?,? (\d{4})/u.exec(clean);
+        const monthFirst = /^(\p{L}{3})\p{L}*\.? (\d{1,2}),? (\d{4})/u.exec(clean);
+        if (match || monthFirst) {
+            const [name, day, year] = match ? [match[2], match[1], match[3]] : [monthFirst[1], monthFirst[2], monthFirst[3]];
+            add(year, MONTHS.indexOf(name) + 1 || GERMAN_MONTHS[name], Number(day));
+        }
+        return days;
+    }
+
+    // An ISO timestamp can fall on another day in the user's time zone, so both days count.
+    function daysOfIsoValue(value) {
+        if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}(T|$)/.test(value)) {
+            return [];
+        }
+        const days = [value.slice(0, 10)];
+        const date = new Date(value);
+        if (value.length > 10 && !Number.isNaN(date.getTime())) {
+            const pad = (n) => String(n).padStart(2, '0');
+            days.push(`${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`);
+        }
+        return days;
+    }
+
+    function listFields(value, path = '', key = '', fields = []) {
+        if (value !== null && typeof value === 'object') {
+            const isArray = Array.isArray(value);
+            for (const [childKey, child] of Object.entries(value)) {
+                const childPath = isArray ? `${path}[${childKey}]` : path ? `${path}.${childKey}` : childKey;
+                listFields(child, childPath, isArray ? key : childKey, fields);
+            }
+        } else if (path) {
+            fields.push({ path, key, value });
+        }
+        return fields;
+    }
+
+    // How many words of the path ("totalNetAmount.content") also occur in the text around the click.
+    function labelScore(path, words) {
+        const pathWords = new Set(path.replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase().split(/[^\p{L}\p{N}]+/u));
+        return words.filter((word) => word.length > 1 && pathWords.has(word)).length;
+    }
+
+    // Returns the fields whose value matches `text`, best match first. `label` is the text around
+    // the clicked element. Without a matching value, the clicked text is taken as a field label.
+    function findFields(json, text, label = '') {
+        const shown = cleanText(text);
+        const compact = compactText(shown);
+        if (!compact) {
+            return [];
+        }
+        const numbers = numbersIn(shown);
+        const dates = datesIn(shown);
+        const lower = shown.toLowerCase();
+        const words = [...new Set(cleanText(label).toLowerCase().split(/[^\p{L}\p{N}]+/u))];
+        const isYes = ['yes', 'ja', 'true'].includes(lower);
+        const isNo = ['no', 'nein', 'false'].includes(lower);
+
+        function quality({ value, path }) {
+            if (value === null || value === '') {
+                return 0;
+            }
+            if (typeof value === 'boolean') {
+                return (value ? isYes : isNo) && labelScore(path, words) ? 3 : 0;
+            }
+            const raw = cleanText(value).toLowerCase();
+            if (raw === lower) {
+                return 4;
+            }
+            if (compactText(value) === compact) {
+                return 3;
+            }
+            const number = typeof value === 'number' || /^-?\d+(\.\d+)?$/.test(raw) ? Number(value) : null;
+            if (number !== null && numbers.some((n) => Number(number.toFixed(n.decimals)) === n.value)) {
+                return 3;
+            }
+            if (daysOfIsoValue(value).some((day) => dates.has(day))) {
+                return 3;
+            }
+            // "Example Waterworks (1000234)" shows two fields, "Example Wat…" only part of one.
+            const visible = lower.replace(/(…|\.\.\.)$/, '');
+            return raw.length >= 4 && visible.length >= 4 && (lower.includes(raw) || raw.includes(visible)) ? 1 : 0;
+        }
+
+        const fields = listFields(unwrapPayload(json));
+        let hits = fields.map((field) => ({ ...field, quality: quality(field) })).filter((field) => field.quality > 0);
+        if (hits.some((field) => field.quality > 1)) {
+            hits = hits.filter((field) => field.quality > 1);
+        }
+        if (hits.length === 0) {
+            const shownWords = lower.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+            hits = fields.filter((field) => labelScore(field.path, shownWords) === shownWords.length).map((field) => ({ ...field, quality: 0 }));
+        }
+        return hits
+            .map((field) => ({ ...field, score: labelScore(field.path, words) }))
+            .sort((a, b) => b.score - a.score || b.quality - a.quality || a.path.length - b.path.length)
+            .slice(0, MAX_FIELD_HITS)
+            .map(({ path, value }) => ({ path, value }));
+    }
+
+    // =====================================================================
     // Actions – add new cockpit tools here
     // =====================================================================
-    // Each action: { id, group, field, label, button?, mono?, verb?, description(), isAvailable(), isRedundant?(), run() }
-    // field = row name in the Tools tab, label = full name in settings and toasts, verb = row hint (default "Copy").
-    // button = shown as a large button with this text instead of a row.
+    // Each action: { id, group, field, label, button?, icon?, mono?, description(), isAvailable(), isRedundant?(), run() }
+    // field = name of the value, label = full name in settings and toasts.
+    // button = shown as a button with this text instead of an ID to copy.
+    // group = 'Copy' and 'Inspect' (buttons), 'IDs' (values to copy) or 'Header' (the number in the header).
     // run() may return true/false (or a Promise of it) to show success/error feedback;
     // returning undefined shows no feedback (e.g. when the action opens a view).
 
@@ -590,10 +754,12 @@
     const actions = [
         {
             id: 'copy-link',
-            group: 'Share',
+            group: 'Copy',
             mono: true,
             field: 'Direct link',
             button: 'Copy link',
+            short: 'Link',
+            icon: 'link',
             label: 'Copy direct link',
             description: () => (state.current ? linkFor(state.current.type, state.current.id) : NO_OBJECT),
             isAvailable: () => Boolean(state.current),
@@ -601,9 +767,11 @@
         },
         {
             id: 'copy-teams-link',
-            group: 'Share',
+            group: 'Copy',
             field: 'Teams / Outlook link',
+            short: 'For Teams / Outlook',
             button: 'Copy for Teams / Outlook',
+            icon: 'message',
             label: 'Copy link for Teams / Outlook',
             description: () => (state.current ? entityTitle(state.current) : NO_OBJECT),
             isAvailable: () => Boolean(state.current),
@@ -614,30 +782,41 @@
             },
         },
         {
-            id: 'copy-quote-id',
-            group: 'Record',
-            mono: true,
-            field: 'Quote ID',
-            label: 'Copy quote ID',
-            description: () => currentQuote()?.id || 'Open a quote to detect its ID',
-            isAvailable: () => Boolean(currentQuote()),
-            // On a quote page the object ID row already shows the same value.
-            isRedundant: () => currentQuote() === state.current && !settings.disabledActions.includes('copy-object-id'),
-            run: () => copyText(currentQuote().id),
+            id: 'show-json',
+            group: 'Inspect',
+            field: 'Object JSON',
+            label: 'Show object JSON',
+            button: 'Show JSON',
+            short: 'JSON',
+            icon: 'code',
+            description: () => {
+                if (!state.current) {
+                    return NO_OBJECT;
+                }
+                return state.current.json ? 'From the last API response' : 'Loads from the API';
+            },
+            isAvailable: () => Boolean(state.current),
+            run: () => {
+                ui.showJson(state.current);
+            },
         },
         {
-            id: 'copy-object-id',
-            group: 'Record',
-            mono: true,
-            field: 'Object ID',
-            label: 'Copy object ID',
-            description: () => (state.current ? state.current.id : NO_OBJECT),
+            id: 'find-field',
+            group: 'Inspect',
+            field: 'Field name',
+            label: 'Find field name',
+            button: 'Find field name',
+            short: 'Field name',
+            icon: 'target',
+            description: () => (state.current ? 'Click a value on the page to get its API name' : NO_OBJECT),
             isAvailable: () => Boolean(state.current),
-            run: () => copyText(state.current.id),
+            run: () => {
+                ui.pickField(state.current);
+            },
         },
         {
             id: 'copy-display-id',
-            group: 'Record',
+            group: 'Header',
             field: 'Display ID',
             label: 'Copy display ID',
             description: () => {
@@ -650,21 +829,26 @@
             run: () => copyText(state.current.displayId),
         },
         {
-            id: 'show-json',
-            group: 'Record',
-            field: 'Object JSON',
-            label: 'Show object JSON',
-            verb: 'Show',
-            description: () => {
-                if (!state.current) {
-                    return NO_OBJECT;
-                }
-                return state.current.json ? 'From the last API response' : 'Loads from the API';
-            },
+            id: 'copy-object-id',
+            group: 'IDs',
+            mono: true,
+            field: 'Object ID',
+            label: 'Copy object ID',
+            description: () => (state.current ? state.current.id : NO_OBJECT),
             isAvailable: () => Boolean(state.current),
-            run: () => {
-                ui.showJson(state.current);
-            },
+            run: () => copyText(state.current.id),
+        },
+        {
+            id: 'copy-quote-id',
+            group: 'IDs',
+            mono: true,
+            field: 'Quote ID',
+            label: 'Copy quote ID',
+            description: () => currentQuote()?.id || 'Open a quote to detect its ID',
+            isAvailable: () => Boolean(currentQuote()),
+            // On a quote page the object ID row already shows the same value.
+            isRedundant: () => currentQuote() === state.current && !settings.disabledActions.includes('copy-object-id'),
+            run: () => copyText(currentQuote().id),
         },
     ];
 
@@ -681,6 +865,11 @@
         x: '<line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>',
         search: '<circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>',
         arrowLeft: '<line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/>',
+        link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
+        message: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+        code: '<polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/>',
+        target: '<circle cx="12" cy="12" r="8"/><line x1="12" y1="1" x2="12" y2="7"/><line x1="12" y1="17" x2="12" y2="23"/><line x1="1" y1="12" x2="7" y2="12"/><line x1="17" y1="12" x2="23" y2="12"/>',
+        copy: '<rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
         check: '<polyline points="20 6 9 17 4 12"/>',
         alert: '<circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/>',
         chevronUp: '<polyline points="18 15 12 9 6 15"/>',
@@ -705,6 +894,7 @@
             'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true', class: 'svg',
         };
         Object.entries(attrs).forEach(([k, v]) => svg.setAttribute(k, v));
+        svg.style.setProperty('--size', `${size}px`);
         for (const [tag, shapeAttrs] of iconShapes.get(name)) {
             const shape = document.createElementNS(SVG_NS, tag);
             shapeAttrs.forEach(([k, v]) => shape.setAttribute(k, v));
@@ -730,10 +920,10 @@
             --sap-blue: #0070f2;
             --accent: #0064d9;
             --accent-hover: #0054b8;
+            --accent-soft: #eaf3ff;
             --ok: #256f3a;
             --error: #aa0808;
             --radius: 8px;
-            --mono: "SF Mono", Menlo, "Cascadia Code", Consolas, monospace;
             --ease: cubic-bezier(.16, 1, .3, 1);
             accent-color: var(--accent);
         }
@@ -764,8 +954,8 @@
             padding: 0 13px;
             border: none;
             border-radius: var(--radius);
-            background: var(--env, var(--ink));
-            color: var(--env-ink, #fff);
+            background: var(--sap-blue);
+            color: #fff;
             font-size: 14px;
             font-weight: 600;
             font-variant-numeric: tabular-nums;
@@ -778,7 +968,6 @@
         }
         .fab:hover { box-shadow: 0 4px 14px rgba(29, 45, 62, .38); }
         .fab.dragging { cursor: grabbing; }
-        .fab-env { font-weight: 700; }
         /* ---------- Panel ---------- */
         .panel {
             position: fixed;
@@ -790,9 +979,9 @@
             background: var(--bg);
             color: var(--ink);
             font-size: 14px;
-            line-height: 1.4;
+            line-height: 20px;
             border: 1px solid var(--line);
-            border-radius: 12px;
+            border-radius: var(--radius);
             box-shadow: 0 12px 32px -8px rgba(29, 45, 62, .3);
             opacity: 0;
             visibility: hidden;
@@ -836,24 +1025,52 @@
         /* The top corners sit on the blue header. */
         .resize-handle[data-corner^="t"] { color: #fff; }
 
-        .header { display: flex; align-items: flex-start; gap: 12px; padding: 16px 12px 14px 20px; background: var(--sap-blue); color: #fff; }
+        .header { display: flex; align-items: flex-start; gap: 12px; padding: 16px 12px 14px 20px; background: var(--sap-blue); box-shadow: 0 1px 0 var(--sap-blue); color: #fff; }
         .heading { flex: 1; min-width: 0; }
-        .title { font-size: 20px; font-weight: 700; line-height: 1.2; }
-        .title.number { font-size: 34px; line-height: 1.1; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
-        .subtitle { margin-top: 2px; }
+        .headline { display: flex; align-items: baseline; gap: 0 12px; font-size: 20px; font-weight: 600; line-height: 28px; }
+        .id-line { display: flex; align-items: baseline; gap: 0 12px; margin-top: 4px; }
+        .record-type { flex-shrink: 0; }
+        .title { display: flex; align-items: baseline; flex-shrink: 0; font-size: inherit; font-weight: 600; line-height: inherit; }
+        .header-copy {
+            display: inline-flex;
+            align-items: center;
+            gap: 10px;
+            max-width: 100%;
+            margin: 0 -8px;
+            padding: 0 8px;
+            border: none;
+            border-radius: var(--radius);
+            background: transparent;
+            color: inherit;
+            font: inherit;
+            vertical-align: top;
+            cursor: pointer;
+        }
+        .header-copy:hover:not(:disabled) { background: var(--accent-hover); }
+        .header-copy:disabled { cursor: default; }
+        .header-copy:focus-visible { outline-color: #fff; outline-offset: -2px; }
+        .number-text { line-height: 28px; }
+        /* Only the check mark shows after a copy, so the name next to the number stays in place. */
+        /* The heading is narrower than the button by its negative margins, so 100% would cut the icon. */
+        .number { max-width: none; }
+        .number .copy-mark { position: relative; gap: 0; }
+        .number .copy-mark span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+        .object-id-text { font-size: 14px; line-height: 24px; font-variant-numeric: tabular-nums; text-align: left; overflow-wrap: anywhere; }
+        .copy-mark { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; font-weight: 600; }
 
-        .title, .subtitle { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .title { white-space: nowrap; }
+        .subtitle { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
         .env-label {
             flex-shrink: 0;
-            margin-top: 4px;
-            padding: 2px 8px;
+            padding: 0 7px;
             border-radius: 4px;
             background: var(--env);
             color: var(--env-ink);
-            font-size: 12px;
-            font-weight: 700;
-            box-shadow: 0 0 0 2px #fff;
+            font-size: 14px;
+            font-weight: 600;
+            line-height: 22px;
         }
+        .header .env-label { margin-top: 5px; }
         .icon-btn {
             display: grid;
             place-items: center;
@@ -874,6 +1091,7 @@
         .tabs { display: flex; gap: 4px; padding: 0 12px; background: var(--sap-blue); }
         .tab {
             padding: 9px 16px;
+            line-height: 18px;
             border: none;
             border-radius: var(--radius) var(--radius) 0 0;
             background: transparent;
@@ -883,7 +1101,8 @@
             cursor: pointer;
         }
         .tab:hover { background: var(--accent-hover); }
-        .tab.active { background: var(--bg); color: var(--ink); }
+        /* The shadow covers the blue hairline that browser zoom can leave below the tab. */
+        .tab.active { background: var(--bg); color: var(--accent); box-shadow: 0 1px 0 var(--bg); }
         .tab:focus-visible { outline-color: #fff; outline-offset: -3px; }
         .tab.active:focus-visible { outline-color: var(--accent); }
 
@@ -899,28 +1118,26 @@
         .body.fill { display: flex; flex-direction: column; overflow: hidden; }
 
         /* ---------- Shared building blocks ---------- */
-        .mono { font-family: var(--mono); font-size: 13px; }
-        .meta { font-size: 13px; color: var(--muted); }
-        kbd { flex-shrink: 0; color: var(--muted); font-size: 12px; white-space: nowrap; }
+        .meta { font-size: 14px; line-height: 18px; color: var(--muted); }
 
         input[type="search"], select, textarea {
             height: 36px;
             padding: 0 10px;
-            border: 1px solid var(--control-line);
+            border: 1px solid var(--accent);
             border-radius: var(--radius);
             background: var(--bg);
             color: var(--ink);
             caret-color: var(--accent);
             font-size: 14px;
         }
-        textarea { display: block; width: 100%; height: auto; min-height: 96px; padding: 8px 10px; font: 13px/1.5 var(--mono); resize: vertical; }
+        textarea { display: block; width: 100%; height: auto; min-height: 96px; padding: 8px 10px; font-size: 14px; line-height: 1.5; resize: vertical; }
         ::placeholder { color: var(--muted); opacity: 1; }
-        input[type="search"]:hover, select:hover, textarea:hover { border-color: var(--ink); }
+        input[type="search"]:hover, select:hover, textarea:hover { background: var(--accent-soft); }
         select { cursor: pointer; }
         input[type="checkbox"] { width: 16px; height: 16px; margin: 0; flex-shrink: 0; cursor: pointer; }
 
         .search { position: relative; display: flex; align-items: center; flex: 1 1 200px; min-width: 0; }
-        .search .svg { position: absolute; left: 10px; color: var(--muted); pointer-events: none; }
+        .search .svg { position: absolute; left: 10px; color: var(--accent); pointer-events: none; }
         .search input { width: 100%; padding-left: 34px; }
 
         .btn {
@@ -929,72 +1146,70 @@
             justify-content: center;
             height: 36px;
             padding: 0 14px;
-            border: 1px solid var(--control-line);
+            border: 1px solid var(--accent);
             border-radius: var(--radius);
             background: var(--bg);
-            color: var(--ink);
+            color: var(--accent);
             font-size: 14px;
             font-weight: 600;
             white-space: nowrap;
             cursor: pointer;
         }
-        .btn:hover { background: var(--hover); }
-        .btn.primary { border-color: var(--accent); background: var(--accent); color: #fff; }
-        .btn.primary:hover { border-color: var(--accent-hover); background: var(--accent-hover); }
-        .btn.text { padding: 0 6px; border-color: transparent; background: transparent; color: var(--accent); }
-        .btn.text:hover { background: var(--hover); }
+        .btn:hover { background: var(--accent-soft); }
         .btn.icon-only { width: 36px; padding: 0; }
         .btn:disabled { opacity: .5; cursor: default; }
 
         .check { display: inline-flex; align-items: center; gap: 8px; min-height: 28px; cursor: pointer; }
-        .toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; margin-bottom: 12px; }
-        .toolbar > .btn.text:last-child { margin-right: -7px; }
-        .spacer { flex: 1; }
-        .message { margin-top: 8px; font-size: 13px; color: var(--error); }
+        .message { margin-top: 8px; font-size: 14px; color: var(--error); }
         .message.ok { color: var(--ok); }
         .message:empty { display: none; }
         .empty { max-width: 52ch; padding: 8px 0 20px; color: var(--muted); text-wrap: pretty; }
         .empty .btn { margin-top: 12px; }
 
         /* ---------- Tools ---------- */
-        .shares { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 14px; }
-        .btn.share { flex: 1 1 200px; gap: 10px; height: 48px; font-size: 15px; border-color: var(--accent); color: var(--accent); }
-        .btn.share:first-child { background: var(--accent); color: #fff; }
-        .btn.share:first-child:hover { background: var(--accent-hover); }
-        .btn.share kbd { color: inherit; font-weight: 400; }
-        .btn.share.success, .btn.share.success:hover { border-color: var(--ok); background: var(--ok); color: #fff; }
-        .btn.share.error, .btn.share.error:hover { border-color: var(--error); background: var(--error); color: #fff; }
-        .group { padding-bottom: 12px; margin-bottom: 12px; border-bottom: 1px solid var(--line); }
-        .field-row {
-            display: grid;
-            grid-template-columns: 92px minmax(0, 1fr) auto 52px;
+        /* One line per task: its name on the left, then what you can do. */
+        .task { display: grid; grid-template-columns: 72px minmax(0, 1fr); align-items: center; min-height: 42px; }
+        .task-name { color: var(--muted); font-size: 14px; }
+        .task-tools { display: grid; grid-template-columns: 150px minmax(0, 1fr); justify-items: start; margin-left: -10px; }
+        .tool {
+            display: inline-flex;
             align-items: center;
-            gap: 12px;
-            width: calc(100% + 20px);
-            min-height: 38px;
-            margin: 0 -10px;
-            padding: 6px 10px;
+            gap: 8px;
+            max-width: 100%;
+            min-height: 36px;
+            padding: 0 10px;
             border: none;
             border-radius: var(--radius);
             background: transparent;
-            color: inherit;
+            color: var(--accent);
             font-size: 14px;
+            font-weight: 600;
             text-align: left;
             cursor: pointer;
         }
-        .field-row:hover:not(:disabled) { background: var(--hover); }
-        .field-row:active:not(:disabled) { background: var(--line); }
-        .field-row:disabled { cursor: default; }
-        .field { color: var(--muted); }
-        .value { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-        .field-row:disabled .value { color: var(--muted); }
-        .hint { grid-column: 4; color: var(--accent); font-weight: 600; text-align: right; }
+        .tool .svg { flex-shrink: 0; }
+        .tool.wide { grid-column: 1 / -1; }
+        .tool.wide span { font-size: 14px; line-height: 20px; overflow-wrap: anywhere; }
+        .tool:hover { background: var(--accent-soft); }
+        .tool:disabled { opacity: .5; cursor: default; }
+        .tool.success { color: var(--ok); }
+        .tool.error { color: var(--error); }
+
+        .hint { color: var(--accent); font-weight: 600; text-align: right; }
         .success .hint { color: var(--ok); }
         .error .hint { color: var(--error); }
 
-        .jump-title { margin: 16px 0 8px; font-size: 14px; font-weight: 700; }
-        .jump { display: flex; flex-wrap: wrap; gap: 8px; }
-        .jump select { flex: 0 1 160px; min-width: 0; }
+        .jump { display: flex; align-items: center; height: 36px; border-bottom: 1px solid var(--accent); }
+        .jump:focus-within { box-shadow: 0 1px 0 var(--accent); }
+        .jump :focus-visible { outline: none; }
+        .jump select, .jump input[type="search"] { height: 35px; border: none; border-radius: 0; background: transparent; }
+        .jump input[type="search"] { flex: 1; min-width: 0; padding: 0 10px; }
+        .jump-type { position: relative; display: flex; align-items: center; flex-shrink: 0; max-width: 150px; }
+        .jump-type select { width: 100%; padding: 0 22px 0 0; color: var(--accent); font-weight: 600; appearance: none; }
+        .jump-type .svg { position: absolute; right: 2px; color: var(--accent); pointer-events: none; }
+        .jump .tool { min-height: 30px; }
+        .jump-type select:focus-visible, .jump .tool:focus-visible { background: var(--accent-soft); text-decoration: underline; text-underline-offset: 3px; }
+        .task .message { grid-column: 2; }
 
         /* ---------- History ---------- */
         .item {
@@ -1014,54 +1229,68 @@
             text-align: left;
             cursor: pointer;
         }
-        .item:hover { background: var(--hover); }
+        .item:hover { background: var(--accent-soft); }
         .item span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-        .item-ref { font-weight: 600; }
-
-        .footnote { margin-top: 12px; font-size: 13px; color: var(--muted); }
+        .item-ref { color: var(--accent); font-weight: 600; }
+        .list-end { margin: 6px 0 0 -10px; }
 
         /* ---------- Settings ---------- */
-        .setting { display: grid; grid-template-columns: 188px minmax(0, 1fr); gap: 8px 24px; padding: 20px 0; border-top: 1px solid var(--line); }
-        .setting:first-child { padding-top: 4px; border-top: none; }
-        .setting-title { font-size: 14px; font-weight: 700; }
-        .setting-sub { margin-top: 2px; font-size: 13px; color: var(--muted); text-wrap: pretty; }
-        .setting-content { display: grid; justify-items: start; gap: 10px; min-width: 0; }
-        .checks { display: grid; gap: 2px; }
-        .env-options { display: flex; flex-wrap: wrap; gap: 6px; }
-        .env-options .btn[aria-pressed="true"] { border-color: var(--env, var(--ink)); background: var(--env, var(--ink)); color: var(--env-ink, #fff); }
-        .kv { display: grid; gap: 2px; font-size: 13px; }
+        /* Same pattern as the Tools tab: name on the left, choices on the right. */
+        .setting { display: grid; grid-template-columns: 104px minmax(0, 1fr); align-items: baseline; padding: 3px 0; }
+        .setting-title { color: var(--muted); font-size: 14px; font-weight: 400; }
+        .setting-content { min-width: 0; }
+        .setting-content.block { padding: 8px 0; }
+        .choices { display: flex; flex-wrap: wrap; gap: 4px; margin-left: -10px; }
+        .choices .tool[aria-pressed="true"] { background: var(--env, var(--accent-soft)); color: var(--env-ink, var(--accent)); box-shadow: inset 0 0 0 1px var(--env-ink, var(--accent)); }
+        .checks .check { align-items: baseline; }
+        .checks input { position: relative; top: 2px; }
+        .checks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px 16px; }
+        .shortcuts { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 6px 0; margin: 0; }
+        .shortcuts dt { font-weight: 600; }
+        .shortcuts dd { margin: 0; }
+        .links summary { width: fit-content; margin-left: -10px; list-style: none; }
+        .links summary::-webkit-details-marker { display: none; }
+        .links[open] summary .svg { transform: rotate(180deg); }
+        .links-body { display: grid; justify-items: start; gap: 10px; padding: 6px 0 10px; }
+        .links-body h4 { margin: 0; font-size: 14px; font-weight: 600; }
+        .kv { display: grid; gap: 2px; font-size: 14px; }
         .kv + .kv { margin-top: 8px; }
         .kv .v { color: var(--muted); overflow-wrap: anywhere; }
-        .shortcuts { display: grid; grid-template-columns: auto 1fr; gap: 6px 20px; margin: 0; }
-        .shortcuts dt { color: var(--muted); }
-        .shortcuts dd { margin: 0; }
 
         /* ---------- JSON viewer ---------- */
         .json-view { display: flex; flex-direction: column; flex: 1; min-height: 0; }
-        .json-titlebar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin-bottom: 12px; }
-        .json-title { flex: 1; min-width: 0; font-size: 14px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-        .json-counter:empty { display: none; }
-        .json-counter { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+        /* Search on the line at the top; what belongs to a search shows up only with one. */
+        .json-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 0 6px; min-height: 40px; margin-bottom: 10px; border-bottom: 1px solid var(--accent); }
+        .json-bar:focus-within { box-shadow: 0 1px 0 var(--accent); }
+        .json-bar .tool { justify-content: center; width: 32px; min-height: 32px; padding: 0; }
+        .json-bar .json-back { margin-left: -8px; }
+        .json-bar input[type="search"] { border: none; background: transparent; outline: none; }
+        .json-search { display: flex; align-items: center; gap: 4px; }
+        .json-search .check { margin-left: 8px; }
+        .json-counter { margin-right: 4px; font-size: 14px; color: var(--muted); font-variant-numeric: tabular-nums; }
         .json-counter.none { color: var(--error); }
-        .json-steps { display: flex; gap: 4px; }
+        .json-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 0 4px; margin: 8px 0 -8px -10px; }
+        .json-actions .meta { margin-left: auto; }
         .json-content {
             flex: 1;
             min-height: 0;
             overflow: auto;
-            border-radius: var(--radius);
-            background: var(--surface);
             scrollbar-width: thin;
             scrollbar-color: var(--control-line) transparent;
         }
-        .json-content .empty { padding: 16px; }
 
-        .jtree, .jtree * { font-family: var(--mono); }
-        .jtree { padding: 12px 14px 12px 30px; font-size: 13px; line-height: 1.65; }
+        .jtree { padding-left: 14px; font-size: 14px; line-height: 20px; }
+        /* The outermost brackets say nothing, so only their content shows. */
+        .jtree > details:has(> .jchildren > *) > summary { display: none; }
+        .jtree > details > .jchildren { padding-left: 0; }
+        /* Values line up in one column across all levels. */
+        .jrow, .jtree summary { display: flex; gap: 12px; }
+        .jk { flex-shrink: 0; min-width: calc(190px - var(--depth, 0) * 20px); max-width: 60%; overflow-wrap: anywhere; }
+        .jv { min-width: 0; }
         .jtree summary {
             position: relative;
-            display: block;
             list-style: none;
-            padding: 0 4px;
+            padding: 3px 4px;
             border-radius: 4px;
             cursor: pointer;
             user-select: none;
@@ -1070,7 +1299,7 @@
         .jtree summary::before {
             content: '';
             position: absolute;
-            top: .55em;
+            top: 9px;
             left: -11px;
             width: 6px;
             height: 6px;
@@ -1080,12 +1309,11 @@
             transition: transform .12s ease;
         }
         .jtree details[open] > summary::before { transform: rotate(45deg); }
-        .jtree summary:hover, .jrow:hover { background: #e6ebf0; }
+        .jtree summary:hover, .jrow:hover { background: var(--accent-soft); }
         .jchildren { padding-left: 20px; }
-        .jrow { padding: 0 4px; border-radius: 4px; white-space: pre-wrap; word-break: break-word; }
-        .jk { color: var(--ink); font-weight: 600; cursor: copy; }
-        .jk.index, .jp, .jb, .jcount { color: var(--muted); font-weight: 400; }
-        .jcount { margin: 0 6px; font-size: 12px; }
+        .jrow { padding: 3px 4px; border-radius: 4px; white-space: pre-wrap; word-break: break-word; }
+        .jk { color: var(--ink); cursor: copy; }
+        .jk.index, .jcount { color: var(--muted); }
         .jv { cursor: copy; }
         .jv.string { color: #0a5c36; }
         .jv.number { color: #0054b8; }
@@ -1093,8 +1321,72 @@
         .jv.null { color: var(--muted); }
         .jk:hover, .jv:hover { text-decoration: underline; text-underline-offset: 3px; }
         .jtree mark { border-radius: 2px; background: #ffdf80; color: var(--ink); }
-        .jcurrent { background: #fff0c2 !important; outline: 1px solid #b07a00; }
+        .jcurrent { background: #fff0c2 !important; outline: 1px solid #b07a00; outline-offset: -1px; }
         .jhidden { display: none !important; }
+
+        /* ---------- Field finder ---------- */
+        .pick-outline {
+            position: fixed;
+            z-index: 2147483647;
+            border: 2px solid var(--sap-blue);
+            border-radius: 4px;
+            background: rgba(0, 112, 242, .1);
+            pointer-events: none;
+        }
+        .pick-banner {
+            position: fixed;
+            z-index: 2147483647;
+            top: 16px;
+            left: 50%;
+            max-width: calc(100vw - 24px);
+            padding: 10px 16px;
+            border-radius: var(--radius);
+            background: var(--sap-blue);
+            color: #fff;
+            font-size: 14px;
+            font-weight: 600;
+            box-shadow: 0 4px 14px rgba(29, 45, 62, .35);
+            transform: translateX(-50%);
+            pointer-events: none;
+        }
+        .pick-result {
+            position: fixed;
+            z-index: 2147483647;
+            width: min(440px, calc(100vw - 24px));
+            padding: 10px 16px 12px;
+            border: 1px solid var(--line);
+            border-radius: var(--radius);
+            background: var(--bg);
+            color: var(--ink);
+            font-size: 14px;
+            line-height: 20px;
+            box-shadow: 0 12px 32px -8px rgba(29, 45, 62, .3);
+        }
+        .pick-head { display: flex; align-items: center; gap: 4px; margin-right: -8px; }
+        .pick-head .icon-btn { color: var(--muted); }
+        .pick-head .icon-btn:hover { background: var(--hover); color: var(--ink); }
+        .pick-head .icon-btn:focus-visible { outline-color: var(--accent); }
+        .pick-text { flex: 1; min-width: 0; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .pick-hits { max-height: 232px; margin: 0 -10px; overflow-y: auto; scrollbar-width: thin; }
+        .pick-hit {
+            display: grid;
+            grid-template-columns: minmax(0, 1fr) 52px;
+            align-items: center;
+            gap: 0 12px;
+            width: 100%;
+            padding: 7px 10px;
+            border: none;
+            border-radius: var(--radius);
+            background: transparent;
+            color: inherit;
+            text-align: left;
+            cursor: pointer;
+        }
+        .pick-hit:hover { background: var(--hover); }
+        .pick-hit:focus-visible { outline-offset: -2px; }
+        .pick-hit .hint { grid-column: 2; grid-row: 1 / 3; }
+        .pick-path { font-weight: 600; overflow-wrap: anywhere; }
+        .pick-value { color: var(--muted); font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
         /* ---------- Toast ---------- */
         .toast {
@@ -1122,20 +1414,24 @@
         /* ---------- Focus, narrow panels, motion ---------- */
         :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
         .fab:focus-visible { outline-color: var(--ink); box-shadow: 0 0 0 2px #fff; }
-        .field-row:focus-visible, .item:focus-visible, .jtree summary:focus-visible { outline-offset: -2px; }
+        .tool:focus-visible, .item:focus-visible, .jtree summary:focus-visible { outline-offset: -2px; }
 
         @container (max-width: 520px) {
             .header { padding-left: 16px; }
+            .headline, .id-line { flex-wrap: wrap; }
+            .headline { font-size: 18px; }
+            .subtitle { flex-basis: 100%; }
             .tabs { padding: 0 8px; }
             .tab { padding: 9px 12px; }
             .body { padding: 14px 16px 16px; }
-            .field-row { grid-template-columns: minmax(0, 1fr) 52px; gap: 0 12px; }
-            .field-row .value { grid-row: 2; grid-column: 1; }
-            .field-row kbd { display: none; }
-            .field-row .hint { grid-row: 1 / 3; grid-column: 2; }
+            .task { grid-template-columns: 56px minmax(0, 1fr); }
+            .open-task { grid-template-columns: minmax(0, 1fr); }
+            .open-task .task-name { display: none; }
+            .open-task .message { grid-column: 1; }
+            .task-tools { grid-template-columns: auto minmax(0, 1fr); }
             .item { grid-template-columns: minmax(0, 1fr) auto; gap: 0 12px; }
             .item-name { grid-row: 2; grid-column: 1 / 3; }
-            .setting { grid-template-columns: minmax(0, 1fr); }
+            .setting { grid-template-columns: minmax(0, 1fr); padding: 6px 0; }
         }
 
         @media (prefers-reduced-motion: reduce) {
@@ -1144,8 +1440,15 @@
         }
     `;
 
+    // Whole pixels keep edges sharp; hairlines stay as thin as they are.
+    function scaledStyles(scale) {
+        const css = STYLES.replace(/(\d*\.?\d+)px/g, (match, value) => (value <= 2 ? match : `${Math.round(value * scale)}px`));
+        return `${css} .svg { width: calc(var(--size) * ${scale}); height: calc(var(--size) * ${scale}); }`;
+    }
+
     const ui = {
         showJson: () => {},
+        pickField: () => {},
         toast: () => {},
     };
 
@@ -1189,28 +1492,66 @@
         }
     }
 
-    function createActionItem(action) {
-        const value = el('span', { class: action.mono ? 'value mono' : 'value' });
-        const hint = el('span', { class: 'hint', 'aria-live': 'polite' });
+    // Tooltip with the shortcut, e.g. "Copy object ID (Alt+I)".
+    function actionHint(action) {
         const shortcut = SHORTCUTS.find((s) => s.action === action.id);
-        const button = el('button', { type: 'button', class: 'field-row' }, [
-            el('span', { class: 'field', textContent: action.field }),
-            value,
-            shortcut ? el('kbd', { textContent: shortcut.keys }) : null,
-            hint,
-        ]);
+        return shortcut ? `${action.label} (${shortcut.keys})` : action.label;
+    }
+
+    // Copy icon that turns into a check mark with "Copied"; the same everywhere.
+    function setCopyMark(mark, size, ok) {
+        if (ok === undefined) {
+            mark.replaceChildren(icon('copy', size));
+        } else {
+            mark.replaceChildren(icon(ok ? 'check' : 'alert', size), el('span', { textContent: ok ? 'Copied' : 'Copy failed' }));
+        }
+    }
+
+    // A value in the header that copies itself on click: the record's number and its object ID.
+    function createHeaderCopy(actionId, className, iconSize, textOf) {
+        const action = actions.find((a) => a.id === actionId);
+        const text = el('span', { class: `${className}-text` });
+        const mark = el('span', { class: 'copy-mark', 'aria-live': 'polite' });
+        const button = el('button', { type: 'button', class: `header-copy ${className}` }, [text, mark]);
         const feedback = withFeedback(button, render);
 
         function render() {
-            button.hidden = !isActionEnabled(action) || Boolean(action.isRedundant?.());
+            const record = state.current;
+            button.hidden = !record;
+            if (!record || feedback.isBusy()) {
+                return;
+            }
+            button.disabled = !isActionEnabled(action) || !action.isAvailable();
+            button.title = button.disabled ? '' : actionHint(action);
+            text.textContent = textOf(record);
+            mark.hidden = button.disabled;
+            setCopyMark(mark, iconSize);
+        }
+
+        button.addEventListener('click', async () => {
+            const ok = Boolean(await executeAction(action));
+            feedback.show(ok, () => setCopyMark(mark, iconSize, ok));
+        });
+
+        subscribe(render);
+        return button;
+    }
+
+    // An action as icon and text. Copy actions answer with "Copied"; the quote ID shows its value.
+    function createTool(action) {
+        const isId = action.group === 'IDs';
+        const mark = el('span', { class: 'tool-icon' });
+        const text = el('span', { 'aria-live': 'polite' });
+        const button = el('button', { type: 'button', class: isId ? 'tool wide' : 'tool', title: actionHint(action) }, [mark, text]);
+        const feedback = withFeedback(button, render);
+
+        function render() {
+            button.hidden = !isToolShown(action);
             if (feedback.isBusy()) {
                 return;
             }
-            const available = action.isAvailable();
-            button.disabled = !available;
-            value.textContent = action.description();
-            value.title = value.textContent;
-            hint.textContent = available ? action.verb || 'Copy' : '';
+            mark.replaceChildren(icon(action.icon || 'copy', 16));
+            text.textContent = isId ? action.description() : action.short;
         }
 
         button.addEventListener('click', async () => {
@@ -1218,37 +1559,9 @@
             if (result === undefined) {
                 return;
             }
-            feedback.show(Boolean(result), (ok) => {
-                hint.textContent = ok ? 'Copied' : 'Failed';
-            });
-        });
-
-        subscribe(render);
-        return button;
-    }
-
-    function createActionButton(action) {
-        const text = el('span', { 'aria-live': 'polite' });
-        const shortcut = SHORTCUTS.find((s) => s.action === action.id);
-        const button = el('button', { type: 'button', class: 'btn share' }, [
-            text,
-            shortcut ? el('kbd', { textContent: shortcut.keys }) : null,
-        ]);
-        const feedback = withFeedback(button, render);
-
-        function render() {
-            button.hidden = !isActionEnabled(action);
-            if (feedback.isBusy()) {
-                return;
-            }
-            button.disabled = !action.isAvailable();
-            button.title = action.description();
-            text.textContent = action.button;
-        }
-
-        button.addEventListener('click', async () => {
-            const ok = Boolean(await executeAction(action));
+            const ok = Boolean(result);
             feedback.show(ok, () => {
+                mark.replaceChildren(icon(ok ? 'check' : 'alert', 16));
                 text.textContent = ok ? 'Copied' : 'Copy failed';
             });
         });
@@ -1257,17 +1570,23 @@
         return button;
     }
 
-    function createToolsView() {
-        const groups = [...new Set(actions.map((a) => a.group))];
-        const sections = groups.map((group) => {
-            const groupActions = actions.filter((a) => a.group === group);
-            const section = el('section', { class: groupActions[0].button ? 'shares' : 'group', 'aria-label': group },
-                groupActions.map((action) => (action.button ? createActionButton(action) : createActionItem(action))));
-            subscribe(() => {
-                section.hidden = !state.current || !groupActions.some(isActionEnabled);
-            });
-            return section;
+    function isToolShown(action) {
+        return isActionEnabled(action) && action.isAvailable() && !action.isRedundant?.();
+    }
+
+    function createTask(name, taskActions) {
+        const task = el('div', { class: 'task', role: 'group', 'aria-label': name }, [
+            el('span', { class: 'task-name', textContent: name }),
+            el('div', { class: 'task-tools' }, taskActions.map(createTool)),
+        ]);
+        subscribe(() => {
+            task.hidden = !taskActions.some(isToolShown);
         });
+        return task;
+    }
+
+    function createToolsView() {
+        const inGroup = (group) => actions.filter((a) => a.group === group);
         const noRecord = emptyState('Open a quote, account or any other record. Its IDs and links then appear here, ready to copy.');
         subscribe(() => {
             noRecord.hidden = Boolean(state.current);
@@ -1301,13 +1620,15 @@
 
         return el('div', {}, [
             noRecord,
-            ...sections,
-            el('section', {}, [
-                el('h3', { class: 'jump-title', textContent: 'Go to a record' }),
+            createTask('Quote ID', actions.filter((a) => a.id === 'copy-quote-id')),
+            createTask('Copy', inGroup('Copy')),
+            createTask('Inspect', inGroup('Inspect')),
+            el('div', { class: 'task open-task', role: 'group', 'aria-label': 'Open another record' }, [
+                el('span', { class: 'task-name', textContent: 'Open' }),
                 el('div', { class: 'jump' }, [
-                    searchField(input),
-                    select,
-                    el('button', { type: 'button', class: 'btn', textContent: 'Open', onclick: go }),
+                    el('span', { class: 'jump-type' }, [select, icon('chevronDown', 14)]),
+                    input,
+                    el('button', { type: 'button', class: 'tool', textContent: 'Open', onclick: go }),
                 ]),
                 message,
             ]),
@@ -1316,22 +1637,23 @@
 
     function createHistoryView(isVisible) {
         const list = el('div');
-        const count = el('span', { class: 'meta' });
-        const clear = el('button', { type: 'button', class: 'btn text', textContent: 'Clear history', onclick: clearHistory });
-        let renderedVersion = -1;
+        const clear = el('button', { type: 'button', class: 'tool list-end', textContent: 'Clear history', onclick: clearHistory });
+        let renderedVersion = '';
 
         function render() {
-            if (!isVisible() || renderedVersion === state.historyVersion) {
+            const version = `${state.historyVersion}|${state.current?.id}`;
+            if (!isVisible() || renderedVersion === version) {
                 return;
             }
-            renderedVersion = state.historyVersion;
+            renderedVersion = version;
+            // The open record is in the header already.
+            const others = history.filter((item) => item.id !== state.current?.id);
             clear.hidden = history.length === 0;
-            count.textContent = history.length ? `${history.length} recent record${history.length === 1 ? '' : 's'}` : '';
-            if (history.length === 0) {
+            if (others.length === 0) {
                 list.replaceChildren(emptyState(`The last ${MAX_HISTORY} records you open are listed here, so you can get back to them.`));
                 return;
             }
-            list.replaceChildren(...history.map((item) => el('button', {
+            list.replaceChildren(...others.map((item) => el('button', {
                 type: 'button',
                 class: 'item',
                 title: `Open ${linkFor(item.type, item.id)}`,
@@ -1345,31 +1667,25 @@
 
         subscribe(render);
         return {
-            node: el('div', {}, [
-                el('div', { class: 'toolbar' }, [count, el('span', { class: 'spacer' }), clear]),
-                list,
-            ]),
+            node: el('div', {}, [list, clear]),
             render: () => {
                 // Refresh relative times whenever the view is shown.
-                renderedVersion = -1;
+                renderedVersion = '';
                 render();
             },
         };
     }
 
-    function settingSection(title, subtitle, content) {
+    function settingSection(title, content, block = false) {
         return el('section', { class: 'setting' }, [
-            el('div', {}, [
-                el('h3', { class: 'setting-title', textContent: title }),
-                subtitle ? el('p', { class: 'setting-sub', textContent: subtitle }) : null,
-            ]),
-            el('div', { class: 'setting-content' }, content),
+            el('h3', { class: 'setting-title', textContent: title }),
+            el('div', { class: block ? 'setting-content block' : 'setting-content' }, content),
         ]);
     }
 
     function applyEnvironment(node, name) {
         const environment = ENVIRONMENTS[name];
-        for (const [property, value] of [['--env', environment?.color], ['--env-ink', environment?.ink]]) {
+        for (const [property, value] of [['--env', environment?.background], ['--env-ink', environment?.ink]]) {
             if (value) {
                 node.style.setProperty(property, value);
             } else {
@@ -1382,7 +1698,7 @@
         const envOptions = ['', ...Object.keys(ENVIRONMENTS)];
         const envButtons = envOptions.map((env) => el('button', {
             type: 'button',
-            class: 'btn',
+            class: 'tool',
             textContent: env || 'None',
             onclick: () => saveSettings({ environment: env }),
         }));
@@ -1393,7 +1709,19 @@
             });
         });
 
-        const toolToggles = actions.map((action) => checkField(action.label, isActionEnabled(action), (on) => {
+        const sizeButtons = Object.keys(SIZES).map((size) => el('button', {
+            type: 'button',
+            class: 'tool',
+            textContent: size,
+            onclick: () => saveSettings({ size }),
+        }));
+        subscribe(() => {
+            sizeButtons.forEach((button) => {
+                button.setAttribute('aria-pressed', String(settings.size === button.textContent));
+            });
+        });
+
+        const toolToggles = actions.map((action) => checkField(action.field, isActionEnabled(action), (on) => {
             const disabled = new Set(settings.disabledActions);
             if (on) {
                 disabled.delete(action.id);
@@ -1401,7 +1729,7 @@
                 disabled.add(action.id);
             }
             saveSettings({ disabledActions: [...disabled] });
-        }).node);
+        }, action.label).node);
 
         const routingInput = el('textarea', {
             spellcheck: false,
@@ -1429,8 +1757,8 @@
         const templateList = el('div');
         const forgetTemplates = el('button', {
             type: 'button',
-            class: 'btn text',
-            textContent: 'Forget learned links',
+            class: 'btn',
+            textContent: 'Forget learned patterns',
             onclick: () => saveSettings({ linkTemplates: {} }),
         });
 
@@ -1441,36 +1769,50 @@
             templateList.replaceChildren(...(templates.length
                 ? templates.map(([type, tpl]) => el('div', { class: 'kv' }, [
                     el('span', { class: 'k', textContent: typeLabel(type) }),
-                    el('span', { class: 'v mono', textContent: tpl }),
+                    el('span', { class: 'v', textContent: tpl }),
                 ]))
                 : [el('div', { class: 'meta', textContent: 'None learned yet. The cockpit picks a pattern up when a record ID appears in the page URL.' })]));
         });
 
+        // Only there while something has been moved or resized.
+        const resetPosition = el('button', { type: 'button', class: 'tool', textContent: 'Button position', onclick: onResetPosition });
+        const resetSize = el('button', { type: 'button', class: 'tool', textContent: 'JSON viewer size', onclick: onResetSize });
+        const resetSection = settingSection('Reset', [el('div', { class: 'choices' }, [resetPosition, resetSize])]);
+        subscribe(() => {
+            resetPosition.hidden = !settings.fabPosition;
+            resetSize.hidden = !settings.panelSize;
+            resetSection.hidden = resetPosition.hidden && resetSize.hidden;
+        });
+
         return el('div', {}, [
-            settingSection('Environment', `Colour for ${location.host}, shown on the button and along the top of the page.`, [
-                el('div', { class: 'env-options' }, envButtons),
+            settingSection('Environment', [
+                el('div', { class: 'choices' }, envButtons),
             ]),
-            settingSection('Tools', 'Rows shown in the Tools tab.', [el('div', { class: 'checks' }, toolToggles)]),
-            settingSection('Direct links', 'URL patterns learned from the app. Routing keys are used where none is known.', [
-                templateList,
-                forgetTemplates,
-                routingInput,
-                defaultsHint,
-                el('button', { type: 'button', class: 'btn', textContent: 'Save routing keys', onclick: saveRouting }),
-                routingMessage,
-            ]),
-            settingSection('Layout', 'Drag the button to move it. In the JSON viewer, drag the marked corner to resize the panel.', [
-                el('div', { class: 'env-options' }, [
-                    el('button', { type: 'button', class: 'btn', textContent: 'Reset button position', onclick: onResetPosition }),
-                    el('button', { type: 'button', class: 'btn', textContent: 'Reset panel size', onclick: onResetSize }),
+            settingSection('Size', [el('div', { class: 'choices' }, sizeButtons)]),
+            settingSection('Copy and tools', [el('div', { class: 'checks' }, toolToggles)], true),
+            resetSection,
+            settingSection('Direct links', [
+                el('details', { class: 'links' }, [
+                    el('summary', { class: 'tool' }, ['URL patterns', icon('chevronDown', 16)]),
+                    el('div', { class: 'links-body' }, [
+                        el('h4', { textContent: 'Learned from the app' }),
+                        templateList,
+                        forgetTemplates,
+                        el('h4', { textContent: 'Routing keys' }),
+                        el('div', { class: 'meta', textContent: 'Used where no pattern has been learned.' }),
+                        routingInput,
+                        defaultsHint,
+                        el('button', { type: 'button', class: 'btn', textContent: 'Save routing keys', onclick: saveRouting }),
+                        routingMessage,
+                    ]),
                 ]),
             ]),
-            settingSection('Keyboard shortcuts', null, [
+            settingSection('Shortcuts', [
                 el('dl', { class: 'shortcuts' }, [...SHORTCUTS, { keys: 'Ctrl+F', label: 'Search in the JSON viewer' }].flatMap((s) => [
                     el('dt', { textContent: s.keys }),
                     el('dd', { textContent: s.label }),
                 ])),
-            ]),
+            ], true),
         ]);
     }
 
@@ -1492,18 +1834,15 @@
             return path ? `${path}.${key}` : key;
         }
 
-        function keyParts(key) {
+        function keyLabel(key) {
             if (key === null) {
-                return [];
+                return null;
             }
-            return [
-                el('span', { class: typeof key === 'number' ? 'jk index' : 'jk', textContent: String(key), title: 'Click to copy path' }),
-                el('span', { class: 'jp', textContent: ': ' }),
-            ];
+            return el('span', { class: typeof key === 'number' ? 'jk index' : 'jk', textContent: String(key), title: 'Click to copy path' });
         }
 
         function build(key, value, path, depth, ancestors) {
-            const [keyEl, separator] = keyParts(key);
+            const keyEl = keyLabel(key);
             const keyText = key === null ? '' : String(key);
 
             if (value !== null && typeof value === 'object') {
@@ -1513,12 +1852,10 @@
                 const details = el('details', { class: 'jnode', open: depth < 2 });
                 const summary = el('summary', {}, [
                     keyEl,
-                    separator,
-                    el('span', { class: 'jb', textContent: isArray ? '[' : '{' }),
                     el('span', { class: 'jcount', textContent: `${entries.length} ${noun}` }),
-                    el('span', { class: 'jb', textContent: isArray ? ']' : '}' }),
                 ]);
                 const children = el('div', { class: 'jchildren' });
+                children.style.setProperty('--depth', depth);
                 const node = { container: true, row: details, highlightEl: summary, keyEl, keyText, path, ancestors, value };
                 nodes.push(node);
                 if (keyEl) {
@@ -1534,7 +1871,7 @@
             const type = value === null ? 'null' : typeof value;
             const valueText = displayValue(value);
             const valueEl = el('span', { class: `jv ${type}`, textContent: valueText, title: 'Click to copy value' });
-            const row = el('div', { class: 'jrow' }, [keyEl, separator, valueEl]);
+            const row = el('div', { class: 'jrow' }, [keyEl, valueEl]);
             const node = { container: false, row, highlightEl: row, keyEl, valueEl, keyText, valueText, path, ancestors, value };
             nodes.push(node);
             if (keyEl) {
@@ -1619,12 +1956,22 @@
     }
 
     function createJsonView(onBack) {
-        const title = el('div', { class: 'json-title' });
         const content = el('div', { class: 'json-content' });
         const counter = el('span', { class: 'json-counter' });
         const searchInput = el('input', { type: 'search', placeholder: 'Search keys and values…', spellcheck: false, 'aria-label': 'Search JSON' });
         const matchesOnlyField = checkField('Matches only', false, () => runSearch());
-        const copyButton = el('button', { type: 'button', class: 'btn primary', 'aria-live': 'polite' });
+        const copyMark = el('span');
+        const copyLabel = el('span', { 'aria-live': 'polite' });
+        const copyButton = el('button', { type: 'button', class: 'tool' }, [copyMark, copyLabel]);
+        const stepButton = (label, keys, iconName, step) => el('button', {
+            type: 'button', class: 'tool', title: `${label} (${keys})`, 'aria-label': label, onclick: () => setCurrent(currentIndex + step),
+        }, [icon(iconName, 16)]);
+        const searchTools = el('div', { class: 'json-search', hidden: true }, [
+            counter,
+            stepButton('Previous match', 'Shift+Enter', 'chevronUp', -1),
+            stepButton('Next match', 'Enter', 'chevronDown', 1),
+            matchesOnlyField.node,
+        ]);
 
         let tree = null;
         let matches = [];
@@ -1634,12 +1981,14 @@
         let loadId = 0;
 
         function resetCopyButton() {
-            copyButton.textContent = 'Copy JSON';
+            copyMark.replaceChildren(icon('copy', 16));
+            copyLabel.textContent = 'Copy all';
         }
         resetCopyButton();
 
         function updateCounter() {
             const query = searchInput.value.trim();
+            searchTools.hidden = !query;
             counter.textContent = !query ? '' : matches.length ? `${currentIndex + 1} / ${matches.length}` : 'No matches';
             counter.classList.toggle('none', Boolean(query) && matches.length === 0);
         }
@@ -1684,7 +2033,8 @@
 
         copyButton.addEventListener('click', async () => {
             const ok = await copyText(currentText);
-            copyButton.textContent = ok ? 'Copied' : 'Copy failed';
+            copyMark.replaceChildren(icon(ok ? 'check' : 'alert', 16));
+            copyLabel.textContent = ok ? 'Copied' : 'Copy failed';
             setTimeout(resetCopyButton, FEEDBACK_MS);
         });
 
@@ -1696,7 +2046,6 @@
 
         async function load(entity) {
             const id = ++loadId;
-            title.textContent = `${entityRef(entity)}, JSON`;
             content.replaceChildren(emptyState('Loading the record…'));
             tree = null;
             matches = [];
@@ -1733,26 +2082,18 @@
 
         return {
             node: el('div', { class: 'json-view' }, [
-                el('div', {}, [
-                    el('div', { class: 'json-titlebar' }, [
-                        el('button', { type: 'button', class: 'btn icon-only', title: 'Back to tools', 'aria-label': 'Back to tools', onclick: onBack }, [icon('arrowLeft', 18)]),
-                        title,
-                        el('button', { type: 'button', class: 'btn text', textContent: 'Expand all', onclick: () => tree?.setAllOpen(true) }),
-                        el('button', { type: 'button', class: 'btn text', textContent: 'Collapse all', onclick: () => tree?.setAllOpen(false) }),
-                        copyButton,
-                    ]),
-                    el('div', { class: 'toolbar' }, [
-                        searchField(searchInput),
-                        counter,
-                        el('div', { class: 'json-steps' }, [
-                            el('button', { type: 'button', class: 'btn icon-only', title: 'Previous match (Shift+Enter)', 'aria-label': 'Previous match', onclick: () => setCurrent(currentIndex - 1) }, [icon('chevronUp', 16)]),
-                            el('button', { type: 'button', class: 'btn icon-only', title: 'Next match (Enter)', 'aria-label': 'Next match', onclick: () => setCurrent(currentIndex + 1) }, [icon('chevronDown', 16)]),
-                        ]),
-                        matchesOnlyField.node,
-                    ]),
+                el('div', { class: 'json-bar' }, [
+                    el('button', { type: 'button', class: 'tool json-back', title: 'Back to tools', 'aria-label': 'Back to tools', onclick: onBack }, [icon('arrowLeft', 18)]),
+                    searchField(searchInput),
+                    searchTools,
                 ]),
                 content,
-                el('div', { class: 'footnote', textContent: 'Click a value to copy it, or a key to copy its path. Ctrl+F searches.' }),
+                el('div', { class: 'json-actions' }, [
+                    copyButton,
+                    el('button', { type: 'button', class: 'tool', textContent: 'Expand all', onclick: () => tree?.setAllOpen(true) }),
+                    el('button', { type: 'button', class: 'tool', textContent: 'Collapse all', onclick: () => tree?.setAllOpen(false) }),
+                    el('span', { class: 'meta', textContent: 'Click copies a value or a path' }),
+                ]),
             ]),
             load,
             focusSearch: () => {
@@ -1764,13 +2105,206 @@
         };
     }
 
+    // Lets the user click a value on the page and lists the JSON fields that hold it.
+    function createFieldPicker(host) {
+        const POINTER_EVENTS = ['pointerdown', 'mousedown', 'mouseup', 'click', 'dblclick'];
+        const MAX_TEXT = 200;
+        const outline = el('div', { class: 'pick-outline', hidden: true });
+        const banner = el('div', { class: 'pick-banner', role: 'status', hidden: true });
+        const result = el('div', { class: 'pick-result', role: 'dialog', 'aria-label': 'Field name', hidden: true });
+        let entity = null;
+        let active = false;
+        let runId = 0;
+
+        function textOf(node) {
+            if (node.matches('input[type="password"]')) {
+                return '';
+            }
+            if (node.matches('select')) {
+                return cleanText(node.selectedOptions[0]?.textContent);
+            }
+            return cleanText(node.matches('input, textarea') ? node.value : node.innerText ?? node.textContent);
+        }
+
+        const parentOf = (node) => node.parentElement || node.getRootNode().host || null;
+
+        // Icons and wrappers have no text of their own, so step outwards until there is some.
+        function targetOf(event) {
+            let node = event.composedPath().find((n) => n instanceof Element) || null;
+            for (let step = 0; node && step < 4; step++, node = parentOf(node)) {
+                const text = textOf(node);
+                if (text) {
+                    return text.length <= MAX_TEXT ? { node, text } : null;
+                }
+            }
+            return null;
+        }
+
+        function labelOf(node) {
+            const parts = [node.getAttribute('aria-label'), node.getAttribute('name'), ...[...(node.labels || [])].map((l) => l.textContent)];
+            for (let step = 0, parent = parentOf(node); parent && step < 4; step++, parent = parentOf(parent)) {
+                const text = cleanText(parent.innerText);
+                if (text.length > MAX_TEXT) {
+                    break;
+                }
+                parts.push(parent.getAttribute('aria-label'), text);
+            }
+            // In a table the label is the column heading.
+            const cell = node.closest('td');
+            parts.push(cell?.closest('table')?.tHead?.rows[0]?.cells[cell.cellIndex]?.textContent);
+            return parts.filter(Boolean).join(' ');
+        }
+
+        const isOwn = (event) => event.composedPath().includes(host);
+
+        function onMove(event) {
+            const target = isOwn(event) ? null : targetOf(event);
+            outline.hidden = !target;
+            if (target) {
+                const rect = target.node.getBoundingClientRect();
+                Object.assign(outline.style, {
+                    left: `${rect.left - 3}px`, top: `${rect.top - 3}px`, width: `${rect.width + 6}px`, height: `${rect.height + 6}px`,
+                });
+            }
+        }
+
+        // The page must not react to the click, otherwise picking a link would open it.
+        function onPointer(event) {
+            if (isOwn(event)) {
+                return;
+            }
+            event.preventDefault();
+            event.stopImmediatePropagation();
+        }
+
+        function onPointerUp(event) {
+            if (isOwn(event)) {
+                return;
+            }
+            onPointer(event);
+            const target = targetOf(event);
+            if (!target) {
+                banner.textContent = 'No single value there. Click directly on a value, Esc cancels.';
+                return;
+            }
+            const rect = target.node.getBoundingClientRect();
+            const label = labelOf(target.node);
+            // The browser sends the click after pointerup; keep blocking until it has passed.
+            setTimeout(() => {
+                if (active) {
+                    stop();
+                    show(target.text, label, rect);
+                }
+            }, 60);
+        }
+
+        function onKey(event) {
+            if (event.key === 'Escape') {
+                event.preventDefault();
+                event.stopImmediatePropagation();
+                close();
+            }
+        }
+
+        function onOutsideClick(event) {
+            if (!isOwn(event)) {
+                close();
+            }
+        }
+
+        function stop() {
+            active = false;
+            outline.hidden = true;
+            banner.hidden = true;
+            document.documentElement.style.removeProperty('cursor');
+            window.removeEventListener('pointermove', onMove, true);
+            window.removeEventListener('pointerup', onPointerUp, true);
+            POINTER_EVENTS.forEach((type) => window.removeEventListener(type, onPointer, true));
+        }
+
+        function close() {
+            runId++;
+            stop();
+            result.hidden = true;
+            window.removeEventListener('keydown', onKey, true);
+            window.removeEventListener('pointerdown', onOutsideClick, true);
+        }
+
+        function start(record) {
+            close();
+            entity = record;
+            active = true;
+            banner.textContent = `Click a value of ${entityRef(entity)}. Esc cancels.`;
+            banner.hidden = false;
+            document.documentElement.style.setProperty('cursor', 'crosshair', 'important');
+            window.addEventListener('pointermove', onMove, true);
+            window.addEventListener('pointerup', onPointerUp, true);
+            POINTER_EVENTS.forEach((type) => window.addEventListener(type, onPointer, true));
+            window.addEventListener('keydown', onKey, true);
+        }
+
+        function createHit({ path, value }) {
+            const hint = el('span', { class: 'hint', 'aria-live': 'polite', textContent: 'Copy' });
+            const button = el('button', { type: 'button', class: 'pick-hit', title: path }, [
+                el('span', { class: 'pick-path', textContent: path }),
+                el('span', { class: 'pick-value', textContent: value === null ? 'null' : value === '' ? 'empty' : String(value) }),
+                hint,
+            ]);
+            const feedback = withFeedback(button, () => {
+                hint.textContent = 'Copy';
+            });
+            button.addEventListener('click', async () => {
+                const ok = await copyText(path);
+                feedback.show(ok, () => {
+                    hint.textContent = ok ? 'Copied' : 'Failed';
+                });
+            });
+            return button;
+        }
+
+        async function show(text, label, rect) {
+            const id = ++runId;
+            let content;
+            try {
+                const hits = findFields(await loadEntityJson(entity), text, label);
+                content = hits.length
+                    ? el('div', { class: 'pick-hits' }, hits.map(createHit))
+                    : el('p', { class: 'meta', textContent: `Not found in the JSON of ${entityRef(entity)}. The value may be calculated or belong to another record.` });
+            } catch (err) {
+                content = el('p', { class: 'message', textContent: `The JSON could not be loaded. ${err.message}` });
+            }
+            if (id !== runId) {
+                return;
+            }
+            const again = el('button', { type: 'button', class: 'btn', textContent: 'Pick another', onclick: () => start(entity) });
+            result.replaceChildren(
+                el('div', { class: 'pick-head' }, [
+                    el('span', { class: 'pick-text', textContent: text, title: text }),
+                    again,
+                    el('button', { type: 'button', class: 'icon-btn', title: 'Close (Esc)', 'aria-label': 'Close', onclick: close }, [icon('x', 16)]),
+                ]),
+                content,
+            );
+            result.hidden = false;
+            const { offsetWidth: width, offsetHeight: height } = result;
+            const below = rect.bottom + 8;
+            const top = below + height <= window.innerHeight - 12 ? below : rect.top - height - 8;
+            result.style.left = `${Math.max(12, Math.min(rect.left, window.innerWidth - width - 12))}px`;
+            result.style.top = `${Math.max(12, Math.min(top, window.innerHeight - height - 12))}px`;
+            window.addEventListener('pointerdown', onOutsideClick, true);
+            (result.querySelector('.pick-hit') || again).focus();
+        }
+
+        return { node: el('div', {}, [outline, banner, result]), start, close };
+    }
+
     function createCockpit() {
         const host = el('div', { id: 'sales-cloud-cockpit' });
         const shadow = host.attachShadow({ mode: 'closed' });
 
         // --- Floating button ------------------------------------------------
         const fabIcon = el('span');
-        const fabEnv = el('span', { class: 'fab-env' });
+        const fabEnv = el('span', { class: 'env-label' });
         const fabRecord = el('span');
         const toggleKeys = SHORTCUTS.find((s) => s.action === 'toggle').keys;
         const fab = el('button', {
@@ -1779,7 +2313,7 @@
             title: `${APP_NAME} (${toggleKeys})`,
             'aria-expanded': 'false',
             'aria-controls': 'scc-panel',
-        }, [fabIcon, fabEnv, fabRecord]);
+        }, [fabIcon, fabRecord, fabEnv]);
 
         const envStrip = el('div', { class: 'env-strip', hidden: true });
         const toastIcon = el('span');
@@ -1791,8 +2325,12 @@
         let panelOpen = false;
         const isVisible = (name) => () => panelOpen && activeView === name;
 
-        const title = el('h2', { class: 'title' });
+        const appName = el('span', { textContent: APP_NAME });
+        const title = el('h2', { class: 'title' }, [appName, createHeaderCopy('copy-display-id', 'number', 18, (record) => record.displayId || shortId(record.id))]);
         const subtitle = el('div', { class: 'subtitle' });
+        const recordType = el('span', { class: 'record-type' });
+        // Always visible, in every view, so that IDs can be compared at a glance.
+        const objectId = createHeaderCopy('copy-object-id', 'object-id', 16, (record) => record.id);
         const envLabel = el('span', { class: 'env-label' });
 
         const tabDefs = [
@@ -1847,7 +2385,7 @@
             'aria-label': APP_NAME,
         }, [
             el('div', { class: 'header' }, [
-                el('div', { class: 'heading' }, [title, subtitle]),
+                el('div', { class: 'heading' }, [el('div', { class: 'headline' }, [title, subtitle]), el('div', { class: 'id-line' }, [recordType, objectId])]),
                 envLabel,
                 el('button', { type: 'button', class: 'icon-btn', title: 'Close (Esc)', 'aria-label': 'Close', onclick: () => setOpen(false) }, [icon('x', 18)]),
             ]),
@@ -1879,6 +2417,7 @@
             if (!open && panelOpen && shadow.activeElement && shadow.activeElement !== fab) {
                 fab.focus();
             }
+            picker.close();
             panelOpen = open;
             panel.classList.toggle('open', open);
             fab.setAttribute('aria-expanded', String(open));
@@ -1886,7 +2425,7 @@
             if (open) {
                 positionPanel();
                 historyView.render();
-                    emit();
+                emit();
             }
         }
 
@@ -1894,18 +2433,23 @@
             setOpen(!panelOpen);
         }
 
+        const picker = createFieldPicker(host);
+
         // --- Positioning & dragging -----------------------------------------
         const MARGIN = 12;
         const PANEL_WIDTH = 600;
-        const PANEL_MAX_HEIGHT = 490;
+        const PANEL_MAX_HEIGHT = 640;
         const MIN_WIDTH = 480;
         const MIN_HEIGHT = 320;
         const RESIZABLE_VIEWS = ['json'];
         let liveSize = null;
+        let scale = 0;
+        const scaled = (value) => Math.round(value * scale);
+        const styleNode = el('style');
 
         function clampPosition(pos) {
-            const width = fab.offsetWidth || 44;
-            const height = fab.offsetHeight || 44;
+            const width = fab.offsetWidth || scaled(44);
+            const height = fab.offsetHeight || scaled(44);
             return {
                 right: Math.min(Math.max(pos.right, MARGIN), window.innerWidth - width - MARGIN),
                 bottom: Math.min(Math.max(pos.bottom, MARGIN), window.innerHeight - height - MARGIN),
@@ -1941,11 +2485,14 @@
                 style.bottom = 'auto';
                 style.top = `${rect.bottom + MARGIN}px`;
             }
-            // Fixed size for every tab; the JSON viewer may use a user-chosen size instead.
+            // The tabs are as high as their content; the JSON viewer uses the full height or a user-chosen size.
             const resizable = RESIZABLE_VIEWS.includes(activeView);
             const size = resizable ? (liveSize || settings.panelSize) : null;
-            style.width = `${Math.min(size?.width ?? PANEL_WIDTH, availableWidth)}px`;
-            style.height = `${Math.max(Math.min(size?.height ?? PANEL_MAX_HEIGHT, available), 240)}px`;
+            style.width = `${Math.min(size?.width ?? scaled(PANEL_WIDTH), availableWidth)}px`;
+            const maxHeight = Math.max(available, 240);
+            const height = Math.min(size?.height ?? scaled(PANEL_MAX_HEIGHT), maxHeight);
+            style.maxHeight = `${height}px`;
+            style.height = resizable ? `${height}px` : 'auto';
             resizeHandle.hidden = !resizable;
             // The handle sits in the corner opposite the floating button, i.e. the one that can move.
             resizeHandle.dataset.corner = `${inBottomHalf ? 't' : 'b'}${inRightHalf ? 'l' : 'r'}`;
@@ -1976,8 +2523,8 @@
             const dx = event.clientX - resize.x;
             const dy = event.clientY - resize.y;
             liveSize = {
-                width: Math.max(MIN_WIDTH, Math.round(resize.width + (resize.corner.includes('l') ? -dx : dx))),
-                height: Math.max(MIN_HEIGHT, Math.round(resize.height + (resize.corner.includes('t') ? -dy : dy))),
+                width: Math.max(scaled(MIN_WIDTH), Math.round(resize.width + (resize.corner.includes('l') ? -dx : dx))),
+                height: Math.max(scaled(MIN_HEIGHT), Math.round(resize.height + (resize.corner.includes('t') ? -dy : dy))),
             };
             positionPanel();
         });
@@ -2101,6 +2648,9 @@
                 return;
             }
             const ok = await executeAction(action);
+            if (ok === undefined) {
+                return;
+            }
             showToast(ok ? `${action.field} copied` : `${action.label} failed`, Boolean(ok));
         }
 
@@ -2116,26 +2666,38 @@
         }
 
         ui.toast = showToast;
+        ui.pickField = (entity) => {
+            setOpen(false);
+            picker.start(entity);
+        };
         ui.showJson = (entity) => {
             showView('json');
             jsonView.load(entity);
         };
 
         // --- Reactive bits --------------------------------------------------
+        subscribe(() => {
+            const next = SIZES[settings.size] || SIZES[DEFAULT_SIZE];
+            if (next === scale) {
+                return;
+            }
+            scale = next;
+            styleNode.textContent = scaledStyles(scale);
+            applyFabPosition();
+        });
+
         let fabText = '';
         subscribe(() => {
             const record = state.current;
-            title.textContent = record ? record.displayId || shortId(record.id) : APP_NAME;
-            title.classList.toggle('number', Boolean(record));
-            subtitle.textContent = record
-                ? [typeLabel(record.type), record.name].filter(Boolean).join(', ')
-                : 'No record detected';
+            appName.hidden = Boolean(record);
+            subtitle.textContent = record ? record.name || '' : 'No record detected';
+            recordType.textContent = record ? typeLabel(record.type) : '';
             subtitle.title = subtitle.textContent;
 
             const env = ENVIRONMENTS[settings.environment] ? settings.environment : '';
-            [fab, envLabel].forEach((node) => applyEnvironment(node, env));
+            [fabEnv, envLabel].forEach((node) => applyEnvironment(node, env));
             envStrip.hidden = !env;
-            envStrip.style.background = env ? ENVIRONMENTS[env].color : '';
+            envStrip.style.background = env ? ENVIRONMENTS[env].strip : '';
             envLabel.hidden = !env;
             envLabel.textContent = env;
 
@@ -2154,7 +2716,7 @@
         });
 
         fabIcon.append(icon('tool', 18));
-        shadow.append(el('style', { textContent: STYLES }), envStrip, panel, toast, fab);
+        shadow.append(styleNode, envStrip, panel, picker.node, toast, fab);
         document.body.appendChild(host);
         applyFabPosition();
         showView('tools');
@@ -2163,6 +2725,12 @@
     // =====================================================================
     // Bootstrap
     // =====================================================================
+
+    // Without a browser, the script only hands its field matching to the tests.
+    if (typeof document === 'undefined') {
+        module.exports = { findFields };
+        return;
+    }
 
     installInterceptors();
     watchResourceTimings();

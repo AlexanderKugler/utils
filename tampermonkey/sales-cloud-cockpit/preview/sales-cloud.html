@@ -11,7 +11,11 @@
     header a[aria-current] { color: inherit; font-weight: 700; text-decoration: none; }
     main { padding: 24px; }
     h1 { margin: 0 0 16px; font-size: 20px; }
+    dl { display: flex; flex-wrap: wrap; gap: 16px 40px; margin: 0 0 24px; }
+    dt { color: #556b82; }
+    dd { margin: 0; }
     table { width: 100%; border-collapse: collapse; background: #fff; }
+    [hidden] { display: none !important; }
     th, td { padding: 10px 12px; border-bottom: 1px solid #e5e9ed; text-align: left; }
 </style>
 <script>
@@ -21,7 +25,8 @@
     if (params.has('state') || params.has('view')) {
         const hour = 3600e3;
         const visit = (type, id, displayId, name, age) => ({ type, id, displayId, name, at: Date.now() - age });
-        localStorage.setItem('scc:settings', JSON.stringify({ environment: params.get('env') || '' }));
+        const { size } = JSON.parse(localStorage.getItem('scc:settings')) || {};
+        localStorage.setItem('scc:settings', JSON.stringify({ environment: params.get('env') || '', size }));
         localStorage.setItem('scc:history', JSON.stringify(scenario === 'empty' ? [] : [
             visit('accounts', 'a81d40f7-22c9-4e6b-8f13-5b0c7e96d2a4', '1000234', 'Example Waterworks', 0.2 * hour),
             visit('opportunities', '6c0e91b2-4f3a-4d78-9a25-e7b1f8034c6d', '7731', 'Service contract renewal', 2 * hour),
@@ -37,7 +42,14 @@
         return root;
     };
 </script>
-<script src="/sales-cloud-cockpit.js"></script>
+<script>
+    // ?ui=fundamental shows the version built from SAP fundamental-styles, ?ui=custom the custom one; the choice lasts for this tab.
+    if (params.has('ui')) {
+        sessionStorage.setItem('preview:ui', params.get('ui'));
+    }
+    const ui = sessionStorage.getItem('preview:ui') === 'fundamental' ? 'fundamental' : 'custom';
+    document.write(`<script src="/${ui}.js"><\/script>`);
+</script>
 </head>
 <body>
 <header>
@@ -50,9 +62,20 @@
     <a href="/?state=empty&view=history">Empty history</a>
     <a href="/?state=record&view=tools&env=PROD">PROD</a>
     <a href="/?state=record&view=closed&env=TEST">Closed, TEST</a>
+    <a id="switch-ui" href="/?state=record&view=tools&ui=fundamental">Show the fundamental-styles version</a>
 </header>
 <main>
     <h1>Sales Quote 10482</h1>
+    <dl>
+        <div><dt>Status</dt><dd>In Process</dd></div>
+        <div><dt>Account</dt><dd><a href="/account">Example Waterworks</a> (1000234)</dd></div>
+        <div><dt>Net amount</dt><dd>48,250.50 EUR</dd></div>
+        <div><dt>Valid to</dt><dd>01/31/2027</dd></div>
+        <div><dt>Updated on</dt><dd>18.12.2026</dd></div>
+        <div><dt>Blocked</dt><dd>No</dd></div>
+        <div><dt><label for="probability">Probability</label></dt><dd><input id="probability" value="65 %" size="6"></dd></div>
+        <div><dt>Margin</dt><dd>21.7 %</dd></div>
+    </dl>
     <table>
         <thead><tr><th>Line</th><th>Product</th><th>Description</th><th>Quantity</th><th>Net amount</th></tr></thead>
         <tbody>
@@ -64,11 +87,36 @@
 </main>
 <script>
     for (const link of document.querySelectorAll('header a')) {
-        if (link.getAttribute('href') === location.pathname + location.search) {
+        if (link.getAttribute('href') === location.pathname + location.search.replace(/&ui=\w+/, '')) {
             link.setAttribute('aria-current', 'page');
         }
     }
+    if (ui === 'fundamental') {
+        const link = document.getElementById('switch-ui');
+        link.href = '/?state=record&view=tools&ui=custom';
+        link.textContent = 'Show the custom version';
+    }
     const QUOTE = '/api/v1/sales-quote-service/salesQuotes/3f2b8c14-7d5e-4a91-b6c0-91e4d27fa853';
+    // Links the cockpit opens look like /go/detail/account?nodeid=<id>; show that record instead of the quote.
+    const COLLECTIONS = {
+        salesquote: ['sales-quote-service/salesQuotes', 'Sales Quote'],
+        account: ['account-service/accounts', 'Account'],
+        opportunity: ['opportunity-service/opportunities', 'Opportunity'],
+        contact: ['contact-service/contacts', 'Contact'],
+    };
+    const linkedType = location.pathname.match(/^\/go\/detail\/(\w+)/)?.[1];
+    const linkedId = params.get('nodeid');
+    const isOtherRecord = Boolean(linkedType) && !QUOTE.endsWith(`/${linkedId}`);
+
+    async function loadOtherRecord() {
+        document.querySelector('main dl').hidden = true;
+        document.querySelector('main table').hidden = true;
+        const heading = document.querySelector('h1');
+        const [path, label] = COLLECTIONS[linkedType] || [];
+        const record = path && linkedId ? (await (await fetch(`/api/v1/${path}/${linkedId}`)).json()).value : null;
+        heading.textContent = record?.displayId ? `${label} ${record.displayId}` : 'This record is not part of the made-up data';
+    }
+
     const TAB_LABELS = { tools: 'Tools', history: 'History', settings: 'Settings' };
     const view = params.get('view');
 
@@ -82,6 +130,10 @@
             clickButton(TAB_LABELS[view] || TAB_LABELS.tools);
         }
         if (scenario === 'empty') {
+            return;
+        }
+        if (isOtherRecord) {
+            await loadOtherRecord();
             return;
         }
         await fetch(QUOTE, { headers: { Accept: 'application/json' } });

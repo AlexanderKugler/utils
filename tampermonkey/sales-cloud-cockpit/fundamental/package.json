@@ -1,0 +1,14 @@
+{
+  "name": "sales-cloud-cockpit-fundamental",
+  "private": true,
+  "description": "Build of the Sales Cloud Cockpit version made of SAP fundamental-styles",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "license": "MIT",
+  "devDependencies": {
+    "@sap-theming/theming-base-content": "^11.36.5",
+    "fundamental-styles": "^0.42.3",
+    "subset-font": "^2.10.0"
+  }
+}

@@ -1,0 +1,106 @@
+/* Position, size and spacing only. Everything visible comes from fundamental-styles and its theme variables. */
+:host { all: initial; }
+[hidden] { display: none !important; }
+
+.scc-env-strip { position: fixed; inset: 0 0 auto 0; height: 4px; z-index: 2147483647; pointer-events: none; }
+
+/* Resets of the browser's own button look; SAP expects a link here. */
+.fd-icon-tab-bar__item .fd-icon-tab-bar__tab { background: none; padding-inline: 0; cursor: pointer; }
+
+.fd-button.fab { position: fixed; z-index: 2147483647; gap: 8px; touch-action: none; user-select: none; box-shadow: var(--sapContent_Shadow1); }
+.fab.dragging { cursor: grabbing; }
+.scc-fab-icon { display: inline-flex; }
+
+.scc-panel {
+    position: fixed;
+    z-index: 2147483647;
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+    background: var(--sapGroup_ContentBackground);
+    visibility: hidden;
+}
+.scc-panel.open { visibility: visible; }
+.scc-panel.resizing { user-select: none; }
+.scc-subtitle { display: flex; padding: 0 16px 4px; background: var(--sapPageHeader_Background); }
+.scc-subtitle > * { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.scc-panel .scc-body { min-height: 0; padding-block: 16px; border-radius: 0; }
+.scc-body.scc-fill { display: flex; flex-direction: column; overflow: hidden; }
+
+.scc-view { display: flex; flex-direction: column; gap: 16px; }
+.scc-stack { display: flex; flex-direction: column; align-items: stretch; gap: 8px; }
+.scc-stack > .fd-button, .scc-stack > .fd-segmented-button { align-self: flex-start; }
+.scc-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.scc-grow { flex: 1 1 0; min-width: 0; }
+.scc-buttons { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 8px; }
+.fd-list.scc-flush { width: calc(100% + 32px); max-width: none !important; margin-inline: -16px; }
+.scc-clickable { cursor: pointer; }
+.scc-hint { color: var(--sapContent_LabelColor); }
+.scc-empty { display: grid; justify-items: start; gap: 12px; }
+.scc-padded { padding: 16px; }
+.scc-checks { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); }
+.scc-type { flex: 0 0 168px; position: relative; }
+.scc-select { appearance: none; padding-right: 32px; cursor: pointer; }
+.scc-select-arrow { position: absolute; right: 0; top: 0; bottom: 0; pointer-events: none; }
+
+.scc-json-view { flex: 1; min-height: 0; gap: 8px; }
+.scc-json-view .scc-check { flex: 0 0 auto; }
+.scc-json { flex: 1; min-height: 0; overflow: auto; }
+
+.jtree { padding-left: 12px; line-height: 1.65; }
+.jtree summary { position: relative; display: block; list-style: none; cursor: pointer; user-select: none; }
+.jtree summary::-webkit-details-marker { display: none; }
+.jtree summary::before {
+    content: '';
+    position: absolute;
+    top: .55em;
+    left: -12px;
+    width: 5px;
+    height: 5px;
+    border: solid var(--sapContent_NonInteractiveIconColor);
+    border-width: 0 1.5px 1.5px 0;
+    transform: rotate(-45deg);
+}
+.jtree details[open] > summary::before { transform: rotate(45deg); }
+.jtree summary:hover, .jrow:hover { background: var(--sapList_Hover_Background); }
+.jchildren { padding-left: 20px; }
+.jrow { white-space: pre-wrap; word-break: break-word; }
+.jk, .jv { cursor: copy; }
+.jk { font-weight: bold; }
+.jk.index, .jp, .jb, .jcount { color: var(--sapContent_LabelColor); font-weight: normal; }
+.jcount { margin: 0 6px; }
+.jv.string { color: var(--sapPositiveTextColor); }
+.jv.number { color: var(--sapInformativeTextColor); }
+.jv.boolean { color: var(--sapCriticalTextColor); }
+.jv.null { color: var(--sapNeutralTextColor); }
+.jk:hover, .jv:hover { text-decoration: underline; }
+.jtree mark { background: var(--sapHighlightColor); color: var(--sapContent_ContrastTextColor); }
+.jcurrent { outline: 2px solid var(--sapContent_FocusColor); }
+.jhidden { display: none !important; }
+
+.scc-resize-handle { position: absolute; z-index: 5; width: 20px; height: 20px; touch-action: none; }
+.scc-resize-handle::before { content: ''; position: absolute; inset: 5px; border: solid var(--sapContent_NonInteractiveIconColor); border-width: 0; }
+.scc-resize-handle[data-corner="tl"] { top: 0; left: 0; cursor: nwse-resize; }
+.scc-resize-handle[data-corner="tr"] { top: 0; right: 0; cursor: nesw-resize; }
+.scc-resize-handle[data-corner="bl"] { bottom: 0; left: 0; cursor: nesw-resize; }
+.scc-resize-handle[data-corner="br"] { bottom: 0; right: 0; cursor: nwse-resize; }
+.scc-resize-handle[data-corner="tl"]::before { border-width: 2px 0 0 2px; }
+.scc-resize-handle[data-corner="tr"]::before { border-width: 2px 2px 0 0; }
+.scc-resize-handle[data-corner="bl"]::before { border-width: 0 0 2px 2px; }
+.scc-resize-handle[data-corner="br"]::before { border-width: 0 2px 2px 0; }
+
+.scc-outline {
+    position: fixed;
+    z-index: 2147483647;
+    border: 2px solid var(--sapContent_FocusColor);
+    border-radius: 4px;
+    pointer-events: none;
+}
+.fd-message-toast.scc-banner { position: fixed; z-index: 2147483647; top: 16px; left: 50%; max-width: calc(100vw - 24px); transform: translateX(-50%); pointer-events: none; }
+.scc-result { position: fixed; z-index: 2147483647; width: min(460px, calc(100vw - 24px)); }
+.scc-result .scc-title { min-width: 0; }
+.scc-hits { max-height: 264px; overflow-y: auto; }
+.scc-hit { width: 100%; background: transparent; text-align: left; cursor: pointer; }
+
+.fd-message-toast.scc-toast { position: fixed; z-index: 2147483647; gap: 8px; max-width: min(480px, calc(100vw - 24px)); visibility: hidden; pointer-events: none; }
+.scc-toast.show { visibility: visible; }

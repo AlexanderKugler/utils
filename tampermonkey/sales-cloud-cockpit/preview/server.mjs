@@ -1,4 +1,4 @@
-// Local preview for sales-cloud-cockpit.js: a stand-in CRM page with made-up data.
+// Local preview for both cockpit scripts: a stand-in CRM page with made-up data.
 // Start with `npm run preview`, then open the printed address.
 
 import { createServer } from 'node:http';
@@ -6,7 +6,10 @@ import { readFile } from 'node:fs/promises';
 
 const PORT = Number(process.env.PORT) || 4173;
 const PAGE = new URL('./sales-cloud.html', import.meta.url);
-const SCRIPT = new URL('../sales-cloud-cockpit.js', import.meta.url);
+const SCRIPTS = {
+    '/custom.js': new URL('../custom/sales-cloud-cockpit.js', import.meta.url),
+    '/fundamental.js': new URL('../fundamental/sales-cloud-cockpit-fundamental.js', import.meta.url),
+};
 
 const QUOTE_ID = '3f2b8c14-7d5e-4a91-b6c0-91e4d27fa853';
 const ACCOUNT_ID = 'a81d40f7-22c9-4e6b-8f13-5b0c7e96d2a4';
@@ -35,6 +38,16 @@ const RECORDS = {
     [ACCOUNT_ID]: {
         value: { id: ACCOUNT_ID, displayId: '1000234', formattedName: 'Example Waterworks', country: 'DE' },
     },
+    // The other records in the made-up history
+    '6c0e91b2-4f3a-4d78-9a25-e7b1f8034c6d': {
+        value: { id: '6c0e91b2-4f3a-4d78-9a25-e7b1f8034c6d', displayId: '7731', name: 'Service contract renewal', status: 'OPEN' },
+    },
+    'd94a7e05-81b6-4c2f-a3d9-0f62c5b8e714': {
+        value: { id: 'd94a7e05-81b6-4c2f-a3d9-0f62c5b8e714', displayId: '10467', name: 'Replacement valves with a deliberately long name to test truncation', status: 'OPEN' },
+    },
+    '58f1c3a9-6e27-4b04-8d5c-a290e47b1f36': {
+        value: { id: '58f1c3a9-6e27-4b04-8d5c-a290e47b1f36', displayId: '2000518', formattedName: 'Kim Example' },
+    },
 };
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -46,8 +59,8 @@ function send(response, status, type, body) {
 
 createServer(async (request, response) => {
     const { pathname, searchParams } = new URL(request.url, `http://localhost:${PORT}`);
-    if (pathname === '/sales-cloud-cockpit.js') {
-        return send(response, 200, 'text/javascript; charset=utf-8', await readFile(SCRIPT));
+    if (SCRIPTS[pathname]) {
+        return send(response, 200, 'text/javascript; charset=utf-8', await readFile(SCRIPTS[pathname]));
     }
     if (pathname.startsWith('/api/')) {
         await wait(Number(searchParams.get('delay')) || 40);
